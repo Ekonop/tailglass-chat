@@ -36,3 +36,23 @@ export async function readRawBody(req: Req & { rawBody?: string; on?: unknown })
   }
   return "";
 }
+
+/** Parses a JSON request body from either a pre-parsed object or raw string. */
+export async function parseJsonBody(
+  req: Req & { rawBody?: string; on?: unknown },
+): Promise<Record<string, unknown> | null> {
+  const b: unknown = req.body;
+  if (b && typeof b === "object" && !Array.isArray(b)) {
+    return b as Record<string, unknown>;
+  }
+  const raw = await readRawBody(req);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}

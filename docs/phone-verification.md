@@ -50,8 +50,10 @@ demonstrated by [`web/verify-demo.html`](../web/verify-demo.html).
 - **Strict TTL** (default 5 min, max 1 h) with **lazy expiry** on read — no cron
   needed (Hobby has no cron).
 - **Single use**: a token that has already matched will not match again.
-- **Rate limiting**: see [Hardening](#hardening) for a per-IP limit on
-  `/api/verify/start` (recommended before any public launch).
+- **Rate limiting**: **implemented** on `/api/verify/start` (default 5 req /
+  60 s per hashed IP, `Retry-After` on `429`). Uses Neon `rate_limits` when
+  `DATABASE_URL` is set, in-memory fallback in dev/tests. Configurable via
+  `VERIFY_RATE_LIMIT` and `VERIFY_RATE_WINDOW_SECONDS`.
 - **Tokens are unguessable**: 128 bits from a CSPRNG, Crockford base32, 26 chars.
 
 ## Security caveats (read before shipping)
@@ -166,8 +168,9 @@ use, challenge, and the SSE transition.
 
 ## Hardening
 
-- **Rate limit** `/api/verify/start` per IP (e.g. 5/min) with Upstash Redis or a
-  Postgres counter. Hobby has no built-in WAF; add one before public launch.
+- **Rate limit** `/api/verify/start` per IP is implemented (`web/api/_lib/rate-limit.ts`,
+  default 5/min, returns `429` + `Retry-After`). Backed by Postgres `rate_limits`
+  when `DATABASE_URL` is set.
 - **Dedupe** deliveries by `messages[].id` if you subscribe multiple times.
 - Keep `WHATSAPP_APP_SECRET` server-only; never import `_lib/crypto.ts` client-side.
 - Log with `maskPhone()` only; never log raw tokens or full numbers.

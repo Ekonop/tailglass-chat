@@ -55,11 +55,17 @@ scripts/install.sh    user-level desktop installer
   (WebM/Opus), QR invites, diagnostics badge, **settings page** — all working.
 - Web client: builds (`npm run build` → `dist/`, ~997 KB wasm / 322 KB gzip),
   deployable to Vercel as static + Node functions.
-- **Reverse OTP phone verification: shipped** (backend + client + tests + docs).
+- **Reverse OTP phone verification: shipped** (backend + client + tests + docs,
+  plus per-IP rate limiting on `/api/verify/start`).
+- **Encrypted Neon profiles + login backend: shipped** (`web/api/register.ts`,
+  `web/api/login.ts`, `web/api/profile.ts`, `web/api/_lib/{auth,jwt,profile-store,profiles,rate-limit}.ts`,
+  `web/api/schema.sql`, and browser WebCrypto helper `web/src/profile.js`).
 - TTS / voice cloning: **designed, not implemented**.
-- Encrypted Neon profiles: **designed, not implemented**.
+- Cross-platform desktop UI direction: keep `chat-core` UI-agnostic + keep `web/`
+  (HTML/JS + wasm) for web/mobile web; add `crates/chat-ui-eframe` for
+  Linux/macOS/Windows desktop when ready.
 - CI: `.github/workflows/ci.yml` — Rust fmt/clippy/test (chat-core) + web
-  (`npm test`, wasm build). Both green as of the last push.
+  (`npm test`, wasm build). All 27 web tests pass locally.
 
 ## Hard rules (do not violate)
 

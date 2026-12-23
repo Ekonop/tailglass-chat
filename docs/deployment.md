@@ -155,15 +155,19 @@ The server can verify a login (`argon2id` compare) and a signed write
 
 ### API (serverless functions on Vercel)
 
-Small TypeScript handlers under `web/api/` (Vercel Functions), all using
-`@neondatabase/serverless`:
+Implemented under `web/api/` (Vercel Node functions, zero required runtime deps;
+uses `@neondatabase/serverless` lazily when `DATABASE_URL` is set, with an
+in-memory store for dev/tests):
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/register` | POST | create user: `handle`, `auth_hash`, `pubkey`, `kdf_salt` |
-| `/api/login` | POST | verify `argon2id`, return a short-lived JWT |
-| `/api/profile` | GET | return `{ ciphertext, nonce, version }` for the caller |
-| `/api/profile` | PUT | store a new ciphertext if `version` matches (CAS) |
+| `/api/register` | POST | create user: `handle`, `auth_hash`, `pubkey`, `kdf_salt` (stored with server-side `scrypt` hash; rate-limited) |
+| `/api/login` | POST | verify client verifier with `scrypt`, return short-lived HS256 JWT + `kdf_salt` + `pubkey` (rate-limited) |
+| `/api/profile` | GET | return `{ ciphertext, nonce, version, updatedAt }` (or `null`) for the caller |
+| `/api/profile` | PUT | store a new ciphertext if `version` matches (CAS; `version: 0` creates v1) |
+
+Schema lives in [`web/api/schema.sql`](../web/api/schema.sql). Tests live in
+`web/api/_lib/profiles.test.ts` (`cd web && npm test`).
 
 Example handler skeleton:
 
