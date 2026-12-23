@@ -277,6 +277,7 @@ To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 - [ ] Optional encrypted profiles/sync via Neon Postgres (designed — see [`docs/deployment.md`](docs/deployment.md))
 - [x] Settings page (notifications, autoplay, downloads, custom DERP map)
 - [ ] Phase 2: WebRTC voice/video/screen share over the control stream
+- [ ] In-app text-to-speech (Chotu-TTS, sub-1MB ONNX) — see [`docs/tts-voice-cloning.md`](docs/tts-voice-cloning.md)
 - [ ] Peer key allowlisting / approval prompt
 
 ## Contributing
