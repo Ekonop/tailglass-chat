@@ -45,6 +45,51 @@ function effectiveDerpMapUrl() {
   return custom || DERP_MAP_URL;
 }
 
+function syncedProfilePayload() {
+  return {
+    schemaVersion: 1,
+    displayName: settings.displayName || "",
+    settings: {
+      enterToSend: settings.enterToSend !== false,
+      autoplayVoice: Boolean(settings.autoplayVoice),
+      notifications: settings.notifications !== false,
+      // derpMapUrl is intentionally device-local and excluded from cloud sync.
+    },
+  };
+}
+
+function applyRestoredProfile(row) {
+  if (!row || !row.data) return;
+  profileVersion = row.version || 1;
+  const d = row.data;
+  if (typeof d.displayName === "string") settings.displayName = d.displayName;
+  if (d.settings && typeof d.settings === "object") {
+    if (typeof d.settings.enterToSend === "boolean") settings.enterToSend = d.settings.enterToSend;
+    if (typeof d.settings.autoplayVoice === "boolean") settings.autoplayVoice = d.settings.autoplayVoice;
+    if (typeof d.settings.notifications === "boolean") settings.notifications = d.settings.notifications;
+  }
+  saveSettingsLocal(settings);
+  if (profileClient.handle) updateIdentityUI(profileClient.handle);
+}
+
+function setComposerEnabled(enabled) {
+  $("msg").disabled = !enabled;
+  $("send").disabled = !enabled;
+  $("file").disabled = !enabled;
+  $("ptt").disabled = !enabled;
+  if (!enabled) {
+    $("msg").placeholder = "Start a room or join with an invite to message";
+  } else {
+    $("msg").placeholder = settings.enterToSend
+      ? "Message — Enter to send, Shift+Enter for newline"
+      : "Message — Shift+Enter or Ctrl+Enter to send";
+  }
+}
+
+function isNearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+}
+
 const $ = (id) => document.getElementById(id);
 
 let P = { legacy: 1, control: 100, text: 101, file: 102, voice: 103 };
@@ -128,14 +173,15 @@ function setAuthMode(mode) {
 }
 
 function updateIdentityUI(handle, verified = false) {
-  const label = handle || "Guest";
+  const display = (settings.displayName || "").trim();
+  const label = display && handle ? `${display} (@${handle})` : handle || "Guest";
   $("user-label").textContent = label;
-  $("user-avatar").textContent = label.slice(0, 1).toUpperCase();
+  $("user-avatar").textContent = (display || handle || "G").slice(0, 1).toUpperCase();
   $("user-sub").textContent = verified
-    ? "Phone verified · Encrypted"
+    ? "WhatsApp checked · Encrypted profile"
     : handle
       ? "Encrypted profile"
-      : "Ephemeral session";
+      : "Guest session";
   $("open-signin-btn").textContent = handle ? "Account" : "Sign in";
 }
 
@@ -189,15 +235,31 @@ $("auth-form").addEventListener("submit", async (e) => {
       // Public identity placeholder until the peer keypair is attached.
       const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
       const reg = await profileClient.register(handle, password, pubkey);
+      // Create initial encrypted profile blob (v1) right at signup.
+      try {
+        const saved = await profileClient.saveProfile(syncedProfilePayload(), 0);
+        profileVersion = saved.version;
+      } catch { /* non-fatal; user can sync later */ }
       updateIdentityUI(reg.handle);
-      toast(`Signed in as ${reg.handle}`, "ok");
+      toast(`Account created for @${reg.handle}`, "ok");
       showObStep("otp");
     } else {
       const cached = localStorage.getItem(SALT_CACHE_PREFIX + handle) || undefined;
       const data = await profileClient.login(handle, password, cached);
       if (data.kdf_salt) localStorage.setItem(SALT_CACHE_PREFIX + data.handle, data.kdf_salt);
       updateIdentityUI(data.handle);
-      toast(`Welcome back, ${data.handle}`, "ok");
+      // Restore encrypted profile automatically on login.
+      try {
+        const row = await profileClient.getProfile();
+        if (row) {
+          applyRestoredProfile(row);
+          toast(`Welcome back — settings restored (v${row.version})`, "ok");
+        } else {
+          toast(`Welcome back, @${data.handle}`, "ok");
+        }
+      } catch {
+        toast(`Welcome back, @${data.handle}`, "ok");
+      }
       closeOnboarding();
     }
   } catch (err) {
@@ -411,16 +473,20 @@ $("set-sync-btn").onclick = async () => {
   btn.textContent = "Syncing…";
   try {
     const existing = await profileClient.getProfile();
-    profileVersion = existing ? existing.version : 0;
-    const saved = await profileClient.saveProfile(
-      { displayName: settings.displayName, settings },
-      profileVersion,
-    );
+    if (existing && existing.version > profileVersion) {
+      applyRestoredProfile(existing);
+      populateSettingsUI();
+      $("set-saved-hint").textContent = `Loaded v${existing.version} from cloud`;
+      toast(`Updated from newer cloud profile (v${existing.version})`, "ok");
+      return;
+    }
+    const baseVersion = existing ? existing.version : 0;
+    const saved = await profileClient.saveProfile(syncedProfilePayload(), baseVersion);
     profileVersion = saved.version;
     $("set-saved-hint").textContent = `Synced v${saved.version}`;
     toast(`Profile synced (v${saved.version})`, "ok");
   } catch (err) {
-    toast(`Sync failed: ${err.message}`, "err");
+    toast(friendlyError(err.message || err), "err");
   } finally {
     btn.disabled = !profileClient.token;
     btn.textContent = "Sync now";
@@ -502,7 +568,7 @@ if (localStorage.getItem(ONBOARDED_KEY) === "1" || hasInviteHash) {
 try {
   await init();
   P = ports();
-  $("send").disabled = false;
+  setComposerEnabled(Boolean(peerAddr));
   if (hasInviteHash) connectFromInvite();
 } catch (err) {
   setPeer("Wasm init failed", "err");
@@ -510,8 +576,45 @@ try {
   console.error(err);
 }
 
+// ---- scroll pill & auto-grow composer -------------------------------------
+$("timeline").addEventListener("scroll", () => {
+  if (isNearBottom($("timeline"))) $("new-msg-pill").hidden = true;
+});
+$("new-msg-pill").onclick = () => {
+  $("timeline").scrollTo({ top: $("timeline").scrollHeight, behavior: "smooth" });
+  $("new-msg-pill").hidden = true;
+};
+$("msg").addEventListener("input", () => {
+  const el = $("msg");
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+});
+
 // ---- room -----------------------------------------------------------------
 $("start-btn").onclick = startListener;
+$("leave-room-btn").onclick = leaveRoom;
+
+function leaveRoom() {
+  if (listener && typeof listener.close === "function") {
+    try { listener.close(); } catch { /* ignore */ }
+  }
+  listener = null;
+  ourAddr = "";
+  peerAddr = "";
+  setComposerEnabled(false);
+  $("start-btn").disabled = false;
+  $("start-btn").textContent = "Start room";
+  $("room-label").textContent = "Not listening";
+  $("qr-btn").disabled = true;
+  $("copy-invite-btn").hidden = true;
+  $("invite-url-readonly").hidden = true;
+  $("invite-url-readonly").value = "";
+  $("leave-room-btn").hidden = true;
+  $("header-title").textContent = "Direct chat";
+  $("header-subtitle").textContent = "Start a room or paste an invite to connect";
+  setPeer("Offline", "");
+  toast("Left room");
+}
 
 async function startListener() {
   if (listener) return listener;
@@ -525,9 +628,13 @@ async function startListener() {
     });
     localStorage.setItem(KEY_STORAGE, listener.privateKeyJSON);
     ourAddr = listener.addr;
+    const url = currentInviteUrl();
     $("room-label").textContent = mask(listener.addr);
     $("qr-btn").disabled = false;
     $("copy-invite-btn").hidden = false;
+    $("invite-url-readonly").value = url;
+    $("invite-url-readonly").hidden = false;
+    $("leave-room-btn").hidden = false;
     $("start-btn").textContent = "Room open";
     setPeer("Listening", "info");
     $("header-subtitle").textContent = "Share your invite link or QR code to connect";
@@ -562,11 +669,13 @@ async function joinAddress(addr) {
   await startListener();
   try {
     await sendEnvelope(addr, packHello(ourAddr), P.control);
+    setComposerEnabled(true);
     setPeer("Connected", "ok");
     $("header-title").textContent = mask(addr);
     $("header-subtitle").textContent = "End-to-end encrypted peer session";
     system("Peer connected — end-to-end encrypted");
   } catch (e) {
+    setComposerEnabled(false);
     setPeer("Handshake failed", "err");
     system("Handshake failed: " + e.message);
   }
@@ -581,7 +690,16 @@ async function handleConnection(conn) {
       const len = new DataView(bytes.buffer).getUint32(4);
       const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len)));
       if (meta.type === "hello" && meta.replyTo) {
+        if (peerAddr && peerAddr !== meta.replyTo) {
+          const ok = window.confirm(`A new peer (${mask(meta.replyTo)}) wants to connect. Switch conversations?`);
+          if (!ok) {
+            system(`Ignored connection request from ${mask(meta.replyTo)}`);
+            return;
+          }
+          system(`Switched to ${mask(meta.replyTo)}`);
+        }
         peerAddr = meta.replyTo;
+        setComposerEnabled(true);
         setPeer("Connected", "ok");
         $("header-title").textContent = mask(peerAddr);
         $("header-subtitle").textContent = "End-to-end encrypted peer session";
@@ -648,6 +766,7 @@ async function sendText() {
   const text = $("msg").value;
   if (!text.trim() || !peerAddr) return;
   $("msg").value = "";
+  $("msg").style.height = "auto";
   const handle = addMessage("text", { text }, true, "sending");
   try {
     await sendEnvelope(peerAddr, packText(text), P.text);
@@ -766,8 +885,15 @@ function addMessage(kind, data, mine, initialStatus = "sent") {
     el.append(audio);
   }
   el.append(meta);
-  $("timeline").append(el);
-  el.scrollIntoView({ block: "end" });
+  const tl = $("timeline");
+  const stick = mine || isNearBottom(tl);
+  tl.append(el);
+  if (stick) {
+    el.scrollIntoView({ block: "end" });
+    $("new-msg-pill").hidden = true;
+  } else {
+    $("new-msg-pill").hidden = false;
+  }
   return { el, setStatus };
 }
 

@@ -68,6 +68,27 @@ body {
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
+.btn.danger-text { color: #ff8e87; }
+.btn.danger-text:hover:not(:disabled) { background: rgba(248, 81, 73, 0.12); color: #ffb4ae; }
+
+.new-msg-pill {
+  position: absolute;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  animation: fadeUp 160ms var(--ease-out) both;
+}
+.chat { position: relative; }
 
 .icon-btn {
   appearance: none;
