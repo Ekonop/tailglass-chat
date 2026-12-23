@@ -1,0 +1,39 @@
+[package]
+name = "chat-core"
+description = "UI-agnostic core for Tailglass Chat: Tailcatchat wire codec, transport, session, media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Portable (also on wasm32): wire codec + invite parsing.
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+base64 = { workspace = true }
+
+# Native-only (gated behind the `native` feature; never built for wasm).
+tokio = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+tailcat = { workspace = true, optional = true }
+
+# Voice notes (native only).
+cpal = { version = "0.18", optional = true }
+opus = { version = "0.4", optional = true }
+ogg = { version = "0.9", optional = true }
+
+[features]
+# Default for native builds.
+default = ["native", "voice"]
+# Everything that needs tokio + the tailcat socket transport.
+native = ["dep:tokio", "dep:anyhow", "dep:tracing", "dep:hex", "dep:sha2", "dep:image", "dep:tailcat"]
+voice = ["native", "dep:cpal", "dep:opus", "dep:ogg"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tempfile = "3"

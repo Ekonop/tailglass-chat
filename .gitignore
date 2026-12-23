@@ -1,0 +1,32 @@
+# Rust build artifacts
+/target
+**/target
+*.rs.bk
+
+# Web build output
+/web/node_modules
+/web/dist
+/web/pkg
+/web/.vercel
+.vercel
+node_modules
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Logs / traces
+*.log
+*.trace
+
+# Local databases / caches
+sccache-*
+/tmp

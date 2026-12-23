@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <title>Tailglass Chat</title>
+  <link rel="icon" href="./icon.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">Tailglass</div>
+      <div class="sub">Encrypted · serverless chat</div>
+
+      <section class="card" id="room-card">
+        <div class="label" id="room-label">Not listening</div>
+        <div class="row">
+          <button id="start-btn" class="btn">Start room</button>
+          <button id="qr-btn" class="btn ghost" disabled>QR</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="label">Join a room</div>
+        <input id="invite" class="input" placeholder="Paste tc… or invite URL" />
+        <button id="join-btn" class="btn">Join</button>
+      </section>
+
+      <div class="peer" id="peer">
+        <span class="dot" id="dot"></span>
+        <span id="peer-status">No peer yet</span>
+      </div>
+
+      <footer class="foot">Addresses are secret bearer tokens.</footer>
+    </aside>
+
+    <main class="chat">
+      <div class="timeline" id="timeline">
+        <div class="empty" id="empty">
+          <h2>No messages yet</h2>
+          <p>Copy your invite, or paste one to join. Messages are end-to-end encrypted.</p>
+        </div>
+      </div>
+      <div class="composer">
+        <button id="ptt" class="icon" title="Hold to talk">🎙</button>
+        <button id="file" class="icon" title="Send file">📎</button>
+        <textarea id="msg" rows="1" placeholder="Message — Enter to send, Shift+Enter for newline"></textarea>
+        <button id="send" class="send">Send</button>
+      </div>
+    </main>
+  </div>
+
+  <div class="modal hidden" id="qr-modal">
+    <div class="sheet">
+      <h3>Scan to join</h3>
+      <div id="qr-holder"></div>
+      <p class="hint">Open tailcatchat on your phone and scan. Treat this as a secret.</p>
+      <button id="qr-close" class="btn">Close</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
