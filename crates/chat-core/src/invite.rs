@@ -4,7 +4,7 @@
 //! fragment is also accepted (see `inviteAddressFromHash` in `web/app.js`).
 
 /// The default public web app the invites are built against.
-pub const DEFAULT_APP_URL: &str = "https://tailscale.github.io/tailcatchat/";
+pub const DEFAULT_APP_URL: &str = "https://tailglass-chat.vercel.app/";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum InviteError {

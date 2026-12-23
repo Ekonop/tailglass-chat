@@ -371,7 +371,11 @@ impl Driver {
             Ok(()) => match self.transport.ping(addr).await {
                 Ok(ms) => {
                     let path = self.transport.status(addr).await.path;
-                    self.set_peer_state(addr, state_from_path(path), Some(ms));
+                    let state = match path {
+                        PathKind::Direct => ConnState::DirectUdp,
+                        PathKind::Relayed | PathKind::None => ConnState::Relayed,
+                    };
+                    self.set_peer_state(addr, state, Some(ms));
                 }
                 Err(e) => {
                     let already_live = matches!(
@@ -419,7 +423,11 @@ impl Driver {
             return;
         }
         let st = self.transport.status(&addr).await;
-        let new_state = state_from_path(st.path);
+        let new_state = match st.path {
+            PathKind::Direct => ConnState::DirectUdp,
+            PathKind::Relayed => ConnState::Relayed,
+            PathKind::None => return, // keep current live state instead of flickering to Connecting
+        };
         let changed = self.state.peer.as_ref().map(|p| p.state) != Some(new_state);
         if changed {
             self.set_peer_state(&addr, new_state, st.latency_ms);
@@ -767,14 +775,6 @@ fn make_thumb(data: &[u8], mime: &str, limits: &ImageLimits) -> Option<Arc<Thumb
             rgba: Arc::new(t.rgba),
         })
     })
-}
-
-fn state_from_path(path: PathKind) -> ConnState {
-    match path {
-        PathKind::Direct => ConnState::DirectUdp,
-        PathKind::Relayed => ConnState::Relayed,
-        PathKind::None => ConnState::Bootstrapping,
-    }
 }
 
 fn now_unix() -> i64 {
