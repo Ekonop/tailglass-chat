@@ -8,10 +8,11 @@ import { MemoryRateLimiter, rateLimitKey } from "./rate-limit.ts";
 import { extractBearerToken, signJwt, verifyJwt } from "./jwt.ts";
 import { hashVerifier, verifyVerifier } from "./auth.ts";
 import { MemoryProfileStore } from "./profile-store.ts";
-import { loginUser, normalizeHandle, registerUser, saveProfile } from "./profiles.ts";
+import { fakeSaltForHandle, getSaltForHandle, loginUser, normalizeHandle, registerUser, saveProfile } from "./profiles.ts";
 import registerHandler from "../register.ts";
 import loginHandler from "../login.ts";
 import profileHandler from "../profile.ts";
+import saltHandler from "../salt.ts";
 import startHandler from "../verify/start.ts";
 import type { Req, Res } from "./http.ts";
 
@@ -170,6 +171,38 @@ test("profiles: pure register -> login -> saveProfile with CAS", async () => {
   assert.equal(v2.ok, true);
   if (!v2.ok) return;
   assert.equal(v2.profile.version, 2);
+
+  // Salt lookup returns real salt for existing handle and deterministic fake salt otherwise
+  const realSalt = await getSaltForHandle(store, cfg, "Alice");
+  assert.deepEqual(realSalt, { ok: true, handle: "alice", kdf_salt: "salt_base64_example" });
+  const fake1 = await getSaltForHandle(store, cfg, "ghost_user");
+  const fake2 = await getSaltForHandle(store, cfg, "ghost_user");
+  assert.equal(fake1.ok, true);
+  assert.deepEqual(fake1, fake2);
+  if (fake1.ok) {
+    assert.equal(fake1.kdf_salt, fakeSaltForHandle("ghost_user", cfg.jwtSecret));
+    assert.equal(Buffer.from(fake1.kdf_salt, "base64").length, 16);
+  }
+});
+
+test("handlers: GET /api/salt returns deterministic 16-byte salt", async () => {
+  const srv = await listen(saltHandler);
+  try {
+    const r = await fetch(`${srv.url}/api/salt?handle=nobody_here`, {
+      headers: { "x-forwarded-for": "198.51.100.88" },
+    });
+    assert.equal(r.status, 200);
+    const data = (await r.json()) as { handle: string; kdf_salt: string };
+    assert.equal(data.handle, "nobody_here");
+    assert.equal(Buffer.from(data.kdf_salt, "base64").length, 16);
+
+    const bad = await fetch(`${srv.url}/api/salt?handle=a`, {
+      headers: { "x-forwarded-for": "198.51.100.88" },
+    });
+    assert.equal(bad.status, 400);
+  } finally {
+    srv.close();
+  }
 });
 
 test("handlers: register -> login -> profile GET/PUT and verify rate limit", async () => {

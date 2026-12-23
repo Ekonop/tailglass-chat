@@ -1,5 +1,6 @@
 // Pure, framework-agnostic logic for optional encrypted profiles + login.
 // The Vercel handlers are thin wrappers around these functions.
+import { createHmac } from "node:crypto";
 import { hashVerifier, verifyVerifier } from "./auth.ts";
 import { signJwt } from "./jwt.ts";
 import type { ProfileRecord, ProfileStore } from "./profile-store.ts";
@@ -28,6 +29,30 @@ export function normalizeHandle(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const h = raw.trim().toLowerCase();
   return HANDLE_RE.test(h) ? h : null;
+}
+
+/** Deterministic 16-byte fake salt for unknown handles (prevents enumeration). */
+export function fakeSaltForHandle(handle: string, secret: string): string {
+  return createHmac("sha256", secret).update(`tg-fake-salt:${handle}`).digest().subarray(0, 16).toString("base64");
+}
+
+export type SaltResult =
+  | { ok: true; handle: string; kdf_salt: string }
+  | { ok: false; status: 400; error: string };
+
+export async function getSaltForHandle(
+  store: ProfileStore,
+  cfg: ProfileConfig,
+  rawHandle: unknown,
+): Promise<SaltResult> {
+  const handle = normalizeHandle(rawHandle);
+  if (!handle) return { ok: false, status: 400, error: "invalid_handle" };
+  const user = await store.findUserByHandle(handle);
+  return {
+    ok: true,
+    handle,
+    kdf_salt: user ? user.kdfSalt : fakeSaltForHandle(handle, cfg.jwtSecret),
+  };
 }
 
 export type RegisterResult =

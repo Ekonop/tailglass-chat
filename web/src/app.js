@@ -79,7 +79,6 @@ function setAuthMode(mode) {
   $("auth-heading").textContent = isSignIn ? "Sign in" : "Create account";
   $("auth-submit").textContent = isSignIn ? "Sign in" : "Create encrypted profile";
   $("auth-password").autocomplete = isSignIn ? "current-password" : "new-password";
-  $("auth-salt-field").hidden = !isSignIn;
   $("auth-error").hidden = true;
 }
 
@@ -112,14 +111,6 @@ $("ob-otp-skip").onclick = () => closeOnboarding();
 $("tab-signin").onclick = () => setAuthMode("signin");
 $("tab-signup").onclick = () => setAuthMode("signup");
 
-// Auto-fill cached salt when typing handle in sign-in mode
-$("auth-handle").addEventListener("input", () => {
-  if (authMode !== "signin") return;
-  const h = $("auth-handle").value.trim().toLowerCase();
-  const cached = h ? localStorage.getItem(SALT_CACHE_PREFIX + h) : "";
-  if (cached && !$("auth-salt").value) $("auth-salt").value = cached;
-});
-
 $("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("auth-error").hidden = true;
@@ -144,17 +135,12 @@ $("auth-form").addEventListener("submit", async (e) => {
       // Public identity placeholder until the peer keypair is attached.
       const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
       const reg = await profileClient.register(handle, password, pubkey);
-      // Persist only the non-secret salt locally if provided by future server / login
       updateIdentityUI(reg.handle);
       toast(`Signed in as ${reg.handle}`, "ok");
       showObStep("otp");
     } else {
-      const salt = $("auth-salt").value.trim() || localStorage.getItem(SALT_CACHE_PREFIX + handle) || "";
-      if (!salt) {
-        showAuthError("Enter the recovery salt cached from your registered device.");
-        return;
-      }
-      const data = await profileClient.login(handle, password, salt);
+      const cached = localStorage.getItem(SALT_CACHE_PREFIX + handle) || undefined;
+      const data = await profileClient.login(handle, password, cached);
       if (data.kdf_salt) localStorage.setItem(SALT_CACHE_PREFIX + data.handle, data.kdf_salt);
       updateIdentityUI(data.handle);
       toast(`Welcome back, ${data.handle}`, "ok");

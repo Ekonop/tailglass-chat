@@ -173,15 +173,35 @@ export class ProfileClient {
   }
 
   /**
-   * Fetches the user's salt via login isn't possible without the verifier, so
-   * callers pass the cached `kdfSalt` (stored locally on the device).
+   * Fetches the user's KDF salt from `/api/salt?handle=...` so sign-in works
+   * on a brand-new device with just handle + password.
+   *
+   * @param {string} handle
+   * @returns {Promise<string>}
+   */
+  async fetchSalt(handle) {
+    const res = await fetch(`${this.base}/api/salt?handle=${encodeURIComponent(handle)}`, {
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.kdf_salt) {
+      throw new Error(data.error || `salt lookup failed (${res.status})`);
+    }
+    return data.kdf_salt;
+  }
+
+  /**
+   * Logs in using handle + password. If `kdfSalt` is omitted, fetches it from
+   * `/api/salt` automatically (server returns a fake deterministic salt for
+   * unknown handles to prevent enumeration).
    *
    * @param {string} handle
    * @param {string} password
-   * @param {string} kdfSalt
+   * @param {string} [kdfSalt]
    */
   async login(handle, password, kdfSalt) {
-    const { authHash, profileKey } = await deriveKeys(password, kdfSalt);
+    const salt = kdfSalt || (await this.fetchSalt(handle));
+    const { authHash, profileKey } = await deriveKeys(password, salt);
     const res = await fetch(`${this.base}/api/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
