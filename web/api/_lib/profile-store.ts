@@ -5,8 +5,8 @@
 //   - NeonProfileStore:   production, uses @neondatabase/serverless lazily so
 //                         tests never require the dependency to be installed.
 //
-// The server stores CIPHERTEXT ONLY. It never sees plaintext profile data,
-// contacts, room addresses, or the user's decryption key.
+// The profile blob is ciphertext. Account and contact-request metadata
+// are managed separately from the encrypted profile.
 import { randomUUID } from "node:crypto";
 
 export interface UserRecord {

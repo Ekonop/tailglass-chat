@@ -31,9 +31,9 @@ export function clientIp(req: Req): string {
   return "unknown";
 }
 
-/** Hashes an IP + route so raw IPs are not stored in the rate_limits table. */
-export function rateLimitKey(route: string, ip: string): string {
-  const digest = createHash("sha256").update(`${route}:${ip}`).digest("hex").slice(0, 32);
+/** Hashes a subject and route so raw IPs and account IDs are not stored as bucket keys. */
+export function rateLimitKey(route: string, subject: string): string {
+  const digest = createHash("sha256").update(`${route}:${subject}`).digest("hex").slice(0, 32);
   return `${route}:${digest}`;
 }
 

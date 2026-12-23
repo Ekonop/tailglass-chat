@@ -88,13 +88,14 @@ struct TailglassApp {
     record_started: Instant,
     players: HashMap<u64, audio::Player>,
     contacts_state: Arc<Mutex<contacts::ContactsState>>,
+    has_account: bool,
 }
 
 impl TailglassApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
         initial_invite: Option<String>,
-        account: chat_auth::Account,
+        account: Option<chat_auth::Account>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let render_state = cc
             .wgpu_render_state
@@ -148,10 +149,10 @@ impl TailglassApp {
         // Native contacts + presence: renew one lease per active device and
         // refresh the contact list every 30 seconds, like the web client.
         let contacts_state = Arc::new(Mutex::new(contacts::ContactsState::default()));
-        {
+        let has_account = account.is_some();
+        if let Some(account) = account {
             let state = contacts_state.clone();
-            let client =
-                contacts::ContactsClient::new(account.token.clone(), contacts::device_id());
+            let client = contacts::ContactsClient::new(account.token, contacts::device_id());
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
                 loop {
@@ -206,6 +207,7 @@ impl TailglassApp {
             record_started: Instant::now(),
             players: HashMap::new(),
             contacts_state,
+            has_account,
         })
     }
 
@@ -477,6 +479,12 @@ impl TailglassApp {
                     let state = self.contacts_state.lock().unwrap();
                     if let Some(error) = &state.error {
                         ui.label(RichText::new(error).size(11.5).color(theme::ERR));
+                    } else if !self.has_account {
+                        ui.label(
+                            RichText::new("Sign in to see contacts")
+                                .size(11.5)
+                                .color(theme::SUBTLE),
+                        );
                     } else if state.contacts.is_empty() {
                         ui.label(
                             RichText::new("No contacts yet")
@@ -1688,19 +1696,40 @@ fn main() -> eframe::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let account = match chat_auth::sign_in() {
-        Ok(account) => account,
-        Err(err) => {
-            rfd::MessageDialog::new()
-                .set_title("Tailglass sign-in")
-                .set_description(err.to_string())
-                .set_level(rfd::MessageLevel::Error)
+    // Reuse a valid saved session; otherwise ask before opening the browser so
+    // launching from the app menu never forces a browser sign-in.
+    let account = match chat_auth::saved_account() {
+        Ok(Some(account)) => Some(account),
+        _ => {
+            let choice = rfd::MessageDialog::new()
+                .set_title("Tailglass Chat")
+                .set_description(
+                    "Sign in to sync contacts and presence? You can also continue as a guest.",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
                 .show();
-            return Ok(());
+            if choice == rfd::MessageDialogResult::Yes {
+                match chat_auth::sign_in() {
+                    Ok(account) => Some(account),
+                    Err(err) => {
+                        rfd::MessageDialog::new()
+                            .set_title("Tailglass sign-in")
+                            .set_description(err.to_string())
+                            .set_level(rfd::MessageLevel::Error)
+                            .show();
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         }
     };
 
-    let handle = account.handle.clone();
+    let handle = account
+        .as_ref()
+        .map(|account| account.handle.clone())
+        .unwrap_or_else(|| "guest".to_string());
     let initial_invite = std::env::args()
         .skip(1)
         .find(|a| a.starts_with("tc") || a.contains("#invite="));

@@ -216,6 +216,25 @@ export class ProfileClient {
     return data;
   }
 
+  async signInWithProvider(idToken, handle) {
+    const res = await fetch(`${this.base}/api/oauth`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ handle }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "oauth_failed");
+    this.token = data.token;
+    this.userId = data.userId;
+    this.handle = data.handle;
+    this.profileKey = null;
+    return data;
+  }
+
   /** Loads and decrypts the current user's profile (or null if none yet). */
   async getProfile() {
     if (!this.token || !this.profileKey) throw new Error("not logged in");

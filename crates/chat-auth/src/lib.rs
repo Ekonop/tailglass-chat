@@ -3,13 +3,14 @@
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const PRODUCTION_ORIGIN: &str = "https://tailglass-chat.vercel.app";
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -21,14 +22,13 @@ struct Session {
 }
 
 /// A validated desktop account session.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
     pub handle: String,
     pub token: String,
 }
 
-/// Open the account page and validate the resulting session with Tailglass.
-pub fn sign_in() -> Result<Account> {
+fn origin() -> Result<String> {
     let configured_origin = option_env!("TAILGLASS_AUTH_ORIGIN").unwrap_or(PRODUCTION_ORIGIN);
     let origin = url::Url::parse(configured_origin)?
         .origin()
@@ -37,6 +37,66 @@ pub fn sign_in() -> Result<Account> {
         origin == configured_origin && origin.starts_with("https://"),
         "Invalid Tailglass sign-in origin"
     );
+    Ok(origin)
+}
+
+fn session_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("tailglass-chat").join("session.json")
+}
+
+fn save_account(account: &Account) -> Result<()> {
+    let path = session_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_vec(account)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&json)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, json)?;
+    Ok(())
+}
+
+/// Returns the saved account when its token is still valid, without opening a
+/// browser. Returns `None` when there is no saved or valid session.
+pub fn saved_account() -> Result<Option<Account>> {
+    let Ok(bytes) = std::fs::read(session_path()) else {
+        return Ok(None);
+    };
+    let Ok(account) = serde_json::from_slice::<Account>(&bytes) else {
+        return Ok(None);
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let response = client
+        .get(format!("{}/api/session", origin()?))
+        .bearer_auth(&account.token)
+        .send()?;
+    if response.status() == reqwest::StatusCode::OK {
+        Ok(Some(account))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Open the account page and validate the resulting session with Tailglass.
+pub fn sign_in() -> Result<Account> {
+    let origin = origin()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
@@ -66,6 +126,7 @@ pub fn sign_in() -> Result<Account> {
                         "200 OK",
                         "Signed in. You can return to Tailglass Chat.",
                     );
+                    save_account(&account)?;
                     return Ok(account);
                 }
                 let _ = respond(

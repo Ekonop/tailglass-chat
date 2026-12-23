@@ -59,7 +59,7 @@ export function verifyJwt(
   } catch {
     return null;
   }
-  if (header.alg !== "HS256") return null;
+  if (!header || header.alg !== "HS256") return null;
 
   const data = `${headerB64}.${bodyB64}`;
   const expected = createHmac("sha256", secret).update(data).digest();
@@ -79,6 +79,7 @@ export function verifyJwt(
     return null;
   }
   if (
+    !claims ||
     typeof claims.sub !== "string" ||
     typeof claims.handle !== "string" ||
     typeof claims.iat !== "number" ||

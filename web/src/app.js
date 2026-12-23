@@ -2,20 +2,20 @@
 //
 // The TCH1 envelope, port numbers, and invite parsing all come from the Rust
 // core (compiled to wasm in pkg/tailglass_web.js). This file wires the DOM,
-// animated onboarding/sign-in flow, Reverse OTP sheet, and responsive chat
+// animated onboarding/sign-in flow and responsive chat
 // workspace to that engine.
 
 import init, {
   packText, packHello, packFile, unpackEnvelope, ports,
 } from "../pkg/tailglass_web.js";
 import { ProfileClient } from "./profile.js";
-import { VerificationFlow, isMobile, whatsappWebLink } from "./verify.js";
 
 const DERP_MAP_URL = new URL("./derpmap.json", location.href).toString();
 const KEY_STORAGE = "tailglass-web-key";
-const ONBOARDED_KEY = "tailglass-onboarded";
 const SALT_CACHE_PREFIX = "tailglass-salt:";
 const SETTINGS_KEY = "tailglass-settings";
+const PROVIDER_REDIRECT_KEY = "tailglass-provider-redirect";
+const providerEnabled = Boolean(import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_APP_ID && import.meta.env.VITE_FIREBASE_PROJECT_ID);
 
 const DEFAULT_SETTINGS = {
   displayName: "",
@@ -99,7 +99,55 @@ let listener = null;   // { addr, privateKeyJSON, close }
 let ourAddr = "";      // our listener address
 let peerAddr = "";     // active peer address
 let authMode = "signin";
-let otpCountdown = null;
+let sessionExpiry = null;
+let sessionGeneration = 0;
+let chatEngineReady = false;
+let providerUser = null;
+let presenceClient = null;
+let presenceSubscription = null;
+let presenceRefreshTimer = null;
+let presenceRenewTimer = null;
+let presenceExpiryTimer = null;
+let presenceRows = [];
+let contactSnapshot = [];
+let presenceDeviceId = sessionStorage.getItem("tailglass-presence-device") || crypto.randomUUID();
+sessionStorage.setItem("tailglass-presence-device", presenceDeviceId);
+let providerRedirect = null;
+try {
+  const saved = sessionStorage.getItem(PROVIDER_REDIRECT_KEY);
+  if (saved) providerRedirect = JSON.parse(saved);
+  sessionStorage.removeItem(PROVIDER_REDIRECT_KEY);
+} catch { /* browser storage may be unavailable */ }
+const desktopSignIn = readDesktopSignIn() ?? readDesktopSignIn(providerRedirect?.desktop);
+if (!location.hash && providerRedirect?.invite?.startsWith("#invite=")) {
+  history.replaceState(null, "", providerRedirect.invite);
+}
+
+function readDesktopSignIn(saved) {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const port = saved?.port || hash.get("desktop_port") || "";
+  const state = saved?.state || hash.get("state") || "";
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+    return null;
+  }
+  history.replaceState(null, "", location.pathname + location.search);
+  return { port, state };
+}
+
+function returnToDesktop(token) {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = `http://127.0.0.1:${desktopSignIn.port}/desktop-sign-in`;
+  for (const [name, value] of Object.entries({ state: desktopSignIn.state, token })) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.append(input);
+  }
+  document.body.append(form);
+  form.submit();
+}
 
 const profileClient = new ProfileClient();
 
@@ -116,9 +164,7 @@ function toast(message, kind = "") {
 
 // ---- onboarding & sign-in flow -------------------------------------------
 const OB_STEPS = {
-  intro: $("ob-intro"),
   auth: $("ob-auth"),
-  otp: $("ob-otp"),
 };
 
 function showObStep(name) {
@@ -127,22 +173,179 @@ function showObStep(name) {
     el.hidden = !active;
     el.classList.toggle("active", active);
   }
-  document.querySelectorAll(".ob-dot").forEach((d) => {
-    d.classList.toggle("active", d.dataset.dot === name);
-  });
+  if (name === "auth") $("auth-handle").focus();
 }
 
-function openOnboarding(step = "intro") {
+function openOnboarding(step = "auth") {
+  $("app-shell").inert = true;
   const ob = $("onboarding");
   ob.classList.remove("leaving", "hidden");
   showObStep(step);
 }
 
 function closeOnboarding() {
-  localStorage.setItem(ONBOARDED_KEY, "1");
   const ob = $("onboarding");
-  ob.classList.add("leaving");
-  setTimeout(() => ob.classList.add("hidden"), 260);
+  ob.classList.add("hidden");
+  $("app-shell").inert = false;
+  $("start-btn").focus();
+}
+
+function finishSignIn(data) {
+  $("auth-form").reset();
+  if (desktopSignIn) {
+    returnToDesktop(profileClient.token);
+    return;
+  }
+  updateIdentityUI(data.handle);
+  clearTimeout(sessionExpiry);
+  sessionExpiry = setTimeout(() => signOut("Your session expired. Sign in to continue."), data.expiresIn * 1000);
+  closeOnboarding();
+  void loadContacts();
+  void startPresence();
+  if (chatEngineReady) void connectFromInvite();
+}
+
+function signOut(message) {
+  ++sessionGeneration;
+  clearTimeout(sessionExpiry);
+  profileClient.logout();
+  stopPresence();
+  $("contact-list").replaceChildren();
+  profileVersion = 0;
+  leaveRoom(false);
+  $("timeline").replaceChildren();
+  $("new-msg-pill").hidden = true;
+  $("msg").value = "";
+  $("settings-modal").classList.add("hidden");
+  $("qr-modal").classList.add("hidden");
+  updateIdentityUI("");
+  setAuthMode("signin");
+  openOnboarding();
+  if (message) showAuthError(message);
+}
+
+function authHeaders() {
+  return { Authorization: `Bearer ${profileClient.token}`, "Content-Type": "application/json" };
+}
+
+async function contactsRequest(url, options = {}) {
+  const response = await fetch(url, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
+  const data = response.status === 204 ? null : await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error || "contacts_unavailable");
+  return data;
+}
+
+async function loadContacts() {
+  if (!profileClient.token) return;
+  try {
+    const page = await contactsRequest("/api/contacts");
+    contactSnapshot = page.contacts || [];
+    renderContacts(contactSnapshot);
+  } catch { $("contact-list").textContent = "Contacts could not load. Retry by reopening the app."; }
+}
+
+function renderContacts(contacts) {
+  const list = $("contact-list");
+  list.replaceChildren();
+  if (!contacts.length) {
+    list.textContent = "No chats yet. Find someone by username to connect.";
+    return;
+  }
+  for (const contact of contacts) {
+    const row = document.createElement("div");
+    row.className = "contact-row";
+    const name = document.createElement("span");
+    name.textContent = `@${contact.peer.username}`;
+    const state = document.createElement("span");
+    state.className = "contact-state";
+    const live = presenceRows.find((item) => item.contact_id === contact.id);
+    const online = live?.last_seen_at && Date.now() - Date.parse(live.last_seen_at) < 90000;
+    state.textContent = contact.state === "incoming" ? "Request" : contact.state === "outgoing" ? "Requested" : online ? "Online" : "Offline";
+    row.append(name, state);
+    if (contact.state === "incoming") {
+      const accept = document.createElement("button");
+      accept.className = "btn quiet";
+      accept.type = "button";
+      accept.textContent = "Accept";
+      accept.onclick = async () => {
+        try { await contactsRequest("/api/contacts", { method: "POST", body: JSON.stringify({ action: "accept", contactId: contact.id }) }); await loadContacts(); }
+        catch { toast("Could not accept contact request", "err"); }
+      };
+      row.append(accept);
+    }
+    list.append(row);
+  }
+}
+
+$("add-contact-btn").onclick = () => {
+  $("contact-search-form").hidden = !$("contact-search-form").hidden;
+  $("contact-error").hidden = true;
+  if (!$("contact-search-form").hidden) $("contact-username").focus();
+};
+
+$("contact-search-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const username = $("contact-username").value.trim().replace(/^@/, "");
+  const error = $("contact-error");
+  error.hidden = true;
+  try {
+    const person = await contactsRequest(`/api/contacts?username=${encodeURIComponent(username)}`);
+    await contactsRequest("/api/contacts", { method: "POST", body: JSON.stringify({ action: "request", peerId: person.id }) });
+    $("contact-search-form").hidden = true;
+    $("contact-username").value = "";
+    await loadContacts();
+    toast(`Contact request sent to @${person.username}`, "ok");
+  } catch (err) {
+    error.textContent = err.message === "user_not_found" ? "No discoverable account has that username." : "Could not send the request. Check the username and try again.";
+    error.hidden = false;
+  }
+});
+
+async function startPresence() {
+  if (!profileClient.token) return;
+  stopPresence();
+  const heartbeat = async () => {
+    try { await contactsRequest("/api/presence", { method: "POST", body: JSON.stringify({ deviceId: presenceDeviceId }) }); }
+    catch { /* lease expires naturally when the client is offline */ }
+  };
+  await heartbeat();
+  presenceRefreshTimer = setInterval(heartbeat, 30000);
+  const realtimeUrl = import.meta.env.VITE_NEON_REALTIME_URL;
+  if (!realtimeUrl) return;
+  try {
+    const sealed = await contactsRequest("/api/presence", { method: "GET" });
+    const { createRealtimeClient } = await import("@neon/realtime/client");
+    presenceClient = createRealtimeClient({ url: realtimeUrl });
+    presenceSubscription = presenceClient.subscribe(sealed);
+    presenceSubscription.onChange(({ data }) => {
+      if (data) {
+        presenceRows = data;
+        renderContacts(contactSnapshot);
+      }
+    });
+    presenceExpiryTimer = setInterval(() => renderContacts(contactSnapshot), 15000);
+    presenceRenewTimer = setInterval(async () => {
+      if (!presenceSubscription) return;
+      try {
+        const renewed = await contactsRequest("/api/presence", { method: "GET" });
+        await presenceSubscription.renew(renewed);
+      } catch { /* a later renewal can recover from a transient API error */ }
+    }, 30 * 60 * 1000);
+  } catch { /* contacts stay usable when live presence is unavailable */ }
+}
+
+function stopPresence() {
+  if (presenceRefreshTimer) clearInterval(presenceRefreshTimer);
+  if (presenceRenewTimer) clearInterval(presenceRenewTimer);
+  if (presenceExpiryTimer) clearInterval(presenceExpiryTimer);
+  presenceRefreshTimer = null;
+  presenceRenewTimer = null;
+  presenceExpiryTimer = null;
+  presenceRows = [];
+  presenceSubscription?.unsubscribe();
+  presenceSubscription = null;
+  presenceClient?.close();
+  presenceClient = null;
 }
 
 function friendlyError(codeOrMsg) {
@@ -172,16 +375,14 @@ function setAuthMode(mode) {
   $("auth-error").hidden = true;
 }
 
-function updateIdentityUI(handle, verified = false) {
+function updateIdentityUI(handle) {
   const display = (settings.displayName || "").trim();
-  const label = display && handle ? `${display} (@${handle})` : handle || "Guest";
+  const label = display && handle ? `${display} (@${handle})` : handle || "Signed out";
   $("user-label").textContent = label;
-  $("user-avatar").textContent = (display || handle || "G").slice(0, 1).toUpperCase();
-  $("user-sub").textContent = verified
-    ? "WhatsApp checked · Encrypted profile"
-    : handle
-      ? "Encrypted profile"
-      : "Guest session";
+  $("user-avatar").textContent = (display || handle || "T").slice(0, 1).toUpperCase();
+  $("user-sub").textContent = handle
+    ? (profileClient.profileKey ? "Encrypted profile" : "Signed in")
+    : "Signed out";
   $("open-signin-btn").textContent = handle ? "Account" : "Sign in";
 }
 
@@ -191,16 +392,84 @@ function showAuthError(msg) {
   el.hidden = false;
 }
 
+function showProviderHandle(show) {
+  $("provider-options").hidden = show || !providerEnabled;
+  $("password-tabs").hidden = show;
+  $("auth-form").hidden = show;
+  $("provider-handle-form").hidden = !show;
+  if (show) {
+    $("auth-heading").textContent = "Choose your username";
+    $("provider-handle").focus();
+  } else {
+    setAuthMode(authMode);
+  }
+}
+
+async function startProviderSignIn(provider) {
+  $("auth-error").hidden = true;
+  $("google-signin").disabled = true;
+  $("github-signin").disabled = true;
+  try {
+    sessionStorage.setItem(PROVIDER_REDIRECT_KEY, JSON.stringify({
+      desktop: desktopSignIn, invite: location.hash,
+    }));
+    const { beginSignIn } = await import("./firebase-auth.js");
+    await beginSignIn(provider);
+  } catch {
+    sessionStorage.removeItem(PROVIDER_REDIRECT_KEY);
+    showAuthError("Could not open provider sign-in. Please try again.");
+  } finally {
+    $("google-signin").disabled = false;
+    $("github-signin").disabled = false;
+  }
+}
+
+async function completeProviderSignIn(handle) {
+  try {
+    const data = await profileClient.signInWithProvider(await providerUser.getIdToken(), handle);
+    providerUser = null;
+    const { endProviderSession } = await import("./firebase-auth.js");
+    await endProviderSession().catch(() => {});
+    showProviderHandle(false);
+    finishSignIn(data);
+  } catch (err) {
+    if (err.message === "username_required") {
+      showProviderHandle(true);
+      return;
+    }
+    showAuthError(err.message === "oauth_failed" || err.name === "TimeoutError"
+      ? "Could not complete sign-in. Please try again."
+      : friendlyError(err.message));
+  }
+}
+
+$("google-signin").onclick = () => startProviderSignIn("google");
+$("github-signin").onclick = () => startProviderSignIn("github");
+$("provider-handle-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = $("provider-handle-submit");
+  button.disabled = true;
+  $("auth-error").hidden = true;
+  try {
+    if (providerUser) await completeProviderSignIn($("provider-handle").value);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("provider-cancel").onclick = async () => {
+  providerUser = null;
+  const { endProviderSession } = await import("./firebase-auth.js");
+  await endProviderSession().catch(() => {});
+  showProviderHandle(false);
+};
+
 // Navigation buttons inside onboarding
-$("ob-to-auth").onclick = () => showObStep("auth");
-$("ob-guest").onclick = () => { closeOnboarding(); toast("Guest session ready"); };
-$("ob-skip-auth").onclick = () => closeOnboarding();
-$("ob-auth-back").onclick = () => showObStep("intro");
-$("ob-to-otp").onclick = () => showObStep("otp");
-$("ob-otp-back").onclick = () => showObStep("auth");
-$("ob-otp-skip").onclick = () => closeOnboarding();
 $("tab-signin").onclick = () => setAuthMode("signin");
 $("tab-signup").onclick = () => setAuthMode("signup");
+$("ob-guest").onclick = () => {
+  closeOnboarding();
+  toast("Guest session ready");
+};
 
 $("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -235,18 +504,24 @@ $("auth-form").addEventListener("submit", async (e) => {
       // Public identity placeholder until the peer keypair is attached.
       const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
       const reg = await profileClient.register(handle, password, pubkey);
+      if (desktopSignIn) {
+        finishSignIn(reg);
+        return;
+      }
       // Create initial encrypted profile blob (v1) right at signup.
       try {
         const saved = await profileClient.saveProfile(syncedProfilePayload(), 0);
         profileVersion = saved.version;
       } catch { /* non-fatal; user can sync later */ }
-      updateIdentityUI(reg.handle);
-      toast(`Account created for @${reg.handle}`, "ok");
-      showObStep("otp");
+      finishSignIn(reg);
     } else {
       const cached = localStorage.getItem(SALT_CACHE_PREFIX + handle) || undefined;
       const data = await profileClient.login(handle, password, cached);
       if (data.kdf_salt) localStorage.setItem(SALT_CACHE_PREFIX + data.handle, data.kdf_salt);
+      if (desktopSignIn) {
+        finishSignIn(data);
+        return;
+      }
       updateIdentityUI(data.handle);
       // Restore encrypted profile automatically on login.
       try {
@@ -260,7 +535,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       } catch {
         toast(`Welcome back, @${data.handle}`, "ok");
       }
-      closeOnboarding();
+      finishSignIn(data);
     }
   } catch (err) {
     showAuthError(friendlyError(err.message || err));
@@ -269,58 +544,6 @@ $("auth-form").addEventListener("submit", async (e) => {
     submitBtn.textContent = prevLabel;
   }
 });
-
-// ---- Reverse OTP verification flow ---------------------------------------
-const otpFlow = new VerificationFlow({
-  onStart: (s) => renderOtpStart(s),
-  onError: (msg) => setOtpStatus(String(msg), "err"),
-}).onComplete((status) => {
-  if (status === "verified") {
-    setOtpStatus("Verified — continuing…", "ok");
-    updateIdentityUI(profileClient.handle || "Guest", true);
-    toast("WhatsApp verification complete", "ok");
-    setTimeout(() => closeOnboarding(), 1100);
-  } else if (status === "expired") {
-    setOtpStatus("This link expired. Start over.", "err");
-    $("otp-retry").hidden = false;
-  }
-});
-
-function setOtpStatus(text, kind = "") {
-  const el = $("otp-status");
-  el.textContent = text;
-  el.className = "otp-status" + (kind ? ` ${kind}` : "");
-}
-
-function renderOtpStart(s) {
-  $("otp-idle").hidden = true;
-  $("otp-active").hidden = false;
-  $("otp-retry").hidden = true;
-  setOtpStatus("Waiting for your WhatsApp message…");
-
-  $("otp-mobile-link").href = s.waLink;
-  $("otp-web-link").href = whatsappWebLink(s.waLink);
-
-  if (isMobile()) {
-    $("otp-qr-box").hidden = true;
-    try { location.href = s.waLink; } catch { /* user can tap button */ }
-  } else {
-    $("otp-qr-box").hidden = false;
-    renderQrInto($("otp-qr-box"), s.waLink, 190);
-  }
-
-  if (otpCountdown) clearInterval(otpCountdown);
-  const end = Date.now() + s.ttlSeconds * 1000;
-  const tick = () => {
-    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
-    const m = Math.floor(left / 60);
-    const sec = left % 60;
-    $("otp-countdown").textContent = `${m}:${String(sec).padStart(2, "0")}`;
-    if (left <= 0) clearInterval(otpCountdown);
-  };
-  tick();
-  otpCountdown = setInterval(tick, 1000);
-}
 
 async function renderQrInto(container, text, size = 220) {
   container.innerHTML = '<span class="spinner"></span>';
@@ -335,43 +558,10 @@ async function renderQrInto(container, text, size = 220) {
   }
 }
 
-$("otp-start").onclick = async () => {
-  const btn = $("otp-start");
-  const errEl = $("otp-idle-error");
-  errEl.hidden = true;
-  btn.disabled = true;
-  try {
-    await otpFlow.start();
-  } catch (e) {
-    const msg = friendlyError(e.message || e);
-    errEl.textContent = msg;
-    errEl.hidden = false;
-    setOtpStatus(msg, "err");
-  } finally {
-    btn.disabled = false;
-  }
-};
-$("otp-retry").onclick = async () => {
-  const btn = $("otp-retry");
-  btn.disabled = true;
-  try {
-    await otpFlow.start();
-  } catch (e) {
-    setOtpStatus(friendlyError(e.message || e), "err");
-  } finally {
-    btn.disabled = false;
-  }
-};
-
-// Sidebar shortcuts back into auth / verify / settings
+// Sidebar shortcuts back into auth / settings
 $("open-signin-btn").onclick = () => {
   closeDrawer();
-  openOnboarding("auth");
-  setAuthMode("signin");
-};
-$("open-verify-btn").onclick = () => {
-  closeDrawer();
-  openOnboarding("otp");
+  openSettingsModal("account");
 };
 
 // ---- settings modal -------------------------------------------------------
@@ -401,13 +591,14 @@ function populateSettingsUI() {
   $("set-derp-url").value = settings.derpMapUrl || "";
 
   const signedIn = Boolean(profileClient.token);
-  $("set-account-name").textContent = signedIn ? profileClient.handle : "Guest session";
+  $("set-discoverable-row").hidden = !signedIn;
+  $("set-account-name").textContent = signedIn ? profileClient.handle : "Signed out";
   $("set-account-desc").textContent = signedIn
-    ? "Signed in · client-side AES-256-GCM encryption active."
+    ? (profileClient.profileKey ? "Signed in with a password." : "Signed in with a provider. Settings are saved on this device.")
     : "Sign in to sync encrypted settings across devices.";
-  $("set-signin-btn").textContent = signedIn ? "Switch" : "Sign in";
-  $("set-sync-btn").disabled = !signedIn;
+  $("set-sync-btn").disabled = !profileClient.profileKey;
   $("set-signout-row").hidden = !signedIn;
+  if (signedIn) void contactsRequest("/api/contacts").then((page) => { $("set-discoverable").checked = Boolean(page.discoverable); }).catch(() => {});
 }
 
 function readSettingsUI() {
@@ -450,21 +641,17 @@ document.querySelectorAll(".snav-btn").forEach((b) => {
   b.onclick = () => showSettingsTab(b.dataset.tab);
 });
 
-$("set-signin-btn").onclick = () => {
-  $("settings-modal").classList.add("hidden");
-  openOnboarding("auth");
-  setAuthMode("signin");
-};
-$("set-verify-btn").onclick = () => {
-  $("settings-modal").classList.add("hidden");
-  openOnboarding("otp");
-};
-$("set-signout-btn").onclick = () => {
-  profileClient.logout();
-  profileVersion = 0;
-  updateIdentityUI("");
-  populateSettingsUI();
-  toast("Signed out");
+$("set-signout-btn").onclick = () => signOut();
+$("set-discoverable").onchange = async (event) => {
+  const checkbox = event.currentTarget;
+  checkbox.disabled = true;
+  try {
+    const result = await contactsRequest("/api/contacts", { method: "PATCH", body: JSON.stringify({ discoverable: checkbox.checked }) });
+    checkbox.checked = result.discoverable;
+  } catch {
+    checkbox.checked = !checkbox.checked;
+    toast("Could not update username discovery", "err");
+  } finally { checkbox.disabled = false; }
 };
 $("set-sync-btn").onclick = async () => {
   readSettingsUI();
@@ -562,10 +749,20 @@ document.addEventListener("keydown", (e) => {
 // ---- boot -----------------------------------------------------------------
 const hasSaltCache = Object.keys(localStorage).some((k) => k.startsWith(SALT_CACHE_PREFIX));
 setAuthMode(hasSaltCache ? "signin" : "signup");
-const hasInviteHash = Boolean(inviteFromHash());
-if (localStorage.getItem(ONBOARDED_KEY) === "1" || hasInviteHash) {
-  $("onboarding").classList.add("hidden");
+if (desktopSignIn) {
+  $("auth-description").textContent = "Sign in to continue in the Tailglass desktop app.";
 }
+openOnboarding();
+$("provider-options").hidden = !providerEnabled;
+$("github-signin").hidden = import.meta.env.VITE_FIREBASE_GITHUB_ENABLED !== "true";
+if (providerEnabled && providerRedirect) {
+  void import("./firebase-auth.js").then(async ({ resumeSignIn }) => {
+    providerUser = await resumeSignIn();
+    if (providerUser) await completeProviderSignIn();
+  }).catch(() => showAuthError("Provider sign-in could not be completed. Please try again."));
+}
+$("start-btn").disabled = true;
+$("join-btn").disabled = true;
 
 function tgListen(opts) {
   return globalThis.tgListen(opts);
@@ -575,10 +772,15 @@ function tgDial(opts) {
 }
 
 try {
-  await init();
-  P = ports();
-  setComposerEnabled(Boolean(peerAddr));
-  if (hasInviteHash) connectFromInvite();
+  if (!desktopSignIn) {
+    await init();
+    P = ports();
+    setComposerEnabled(Boolean(peerAddr));
+    chatEngineReady = true;
+    $("start-btn").disabled = false;
+    $("join-btn").disabled = false;
+    void connectFromInvite();
+  }
 } catch (err) {
   setPeer("Wasm init failed", "err");
   toast("Failed to initialize chat engine", "err");
@@ -600,10 +802,10 @@ $("msg").addEventListener("input", () => {
 });
 
 // ---- room -----------------------------------------------------------------
-$("start-btn").onclick = startListener;
-$("leave-room-btn").onclick = leaveRoom;
+$("start-btn").onclick = () => { void startListener().catch(() => {}); };
+$("leave-room-btn").onclick = () => leaveRoom();
 
-function leaveRoom() {
+function leaveRoom(showToast = true) {
   if (listener && typeof listener.close === "function") {
     try { listener.close(); } catch { /* ignore */ }
   }
@@ -622,19 +824,26 @@ function leaveRoom() {
   $("header-title").textContent = "Direct chat";
   $("header-subtitle").textContent = "Start a room or paste an invite to connect";
   setPeer("Offline", "");
-  toast("Left room");
+  if (showToast) toast("Left room");
 }
 
 async function startListener() {
+  if (!chatEngineReady) return null;
   if (listener) return listener;
+  const generation = sessionGeneration;
   $("start-btn").disabled = true;
   const privateKey = localStorage.getItem(KEY_STORAGE) || "";
   try {
-    listener = await tgListen({
+    const opened = await tgListen({
       derpMapURL: effectiveDerpMapUrl(),
       privateKey,
-      onConnection: handleConnection,
+      onConnection: (conn) => handleConnection(conn, generation),
     });
+    if (generation !== sessionGeneration) {
+      opened.close();
+      return null;
+    }
+    listener = opened;
     localStorage.setItem(KEY_STORAGE, listener.privateKeyJSON);
     ourAddr = listener.addr;
     const url = currentInviteUrl();
@@ -670,17 +879,21 @@ $("join-btn").onclick = () => {
 };
 
 async function joinAddress(addr) {
-  peerAddr = addr;
+  if (!chatEngineReady) return;
+  const generation = sessionGeneration;
   setPeer("Connecting…", "info");
-  await startListener();
   try {
+    if (!await startListener() || generation !== sessionGeneration) return;
+    peerAddr = addr;
     await sendEnvelope(addr, packHello(ourAddr), P.control);
+    if (generation !== sessionGeneration) return;
     setComposerEnabled(true);
     setPeer("Connected", "ok");
     $("header-title").textContent = mask(addr);
     $("header-subtitle").textContent = "End-to-end encrypted peer session";
     system("Peer connected — end-to-end encrypted");
   } catch (e) {
+    if (generation !== sessionGeneration) return;
     setComposerEnabled(false);
     setPeer("Handshake failed", "err");
     system("Handshake failed: " + e.message);
@@ -688,9 +901,14 @@ async function joinAddress(addr) {
 }
 
 // ---- incoming -------------------------------------------------------------
-async function handleConnection(conn) {
+async function handleConnection(conn, generation) {
+  if (generation !== sessionGeneration) {
+    conn.close();
+    return;
+  }
   const port = conn.port;
   const bytes = await readAll(conn);
+  if (generation !== sessionGeneration) return;
   if (port === P.control) {
     try {
       const len = new DataView(bytes.buffer).getUint32(4);
@@ -744,10 +962,15 @@ async function readAll(conn) {
 }
 
 async function sendEnvelope(addr, wire, port) {
+  const generation = sessionGeneration;
   const conn = await tgDial({ addr, derpMapURL: effectiveDerpMapUrl(), port });
   let off = 0;
   const CHUNK = 64 * 1024;
   while (off < wire.length) {
+    if (generation !== sessionGeneration) {
+      conn.close();
+      throw new Error("Session ended.");
+    }
     const n = Math.min(CHUNK, wire.length - off);
     await conn.write(wire.subarray(off, off + n));
     off += n;
@@ -841,31 +1064,103 @@ function packVoice(mime, duration, data) {
   return out;
 }
 
+// ---- motion helpers: FLIP layout animation (skipped under reduced motion) --
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function flipSnapshot() {
+  if (reducedMotion.matches) return null;
+  const positions = new Map();
+  for (const el of document.querySelectorAll("#timeline .msg")) {
+    positions.set(el, el.getBoundingClientRect().top);
+  }
+  return positions;
+}
+
+function flipPlay(positions) {
+  if (!positions) return;
+  for (const [el, top] of positions) {
+    if (!el.isConnected) continue;
+    const delta = top - el.getBoundingClientRect().top;
+    if (Math.abs(delta) < 1) continue;
+    el.animate(
+      [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
+      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+}
+
 // ---- rendering (XSS-safe) -------------------------------------------------
 function addMessage(kind, data, mine, initialStatus = "sent") {
   $("empty")?.remove();
   const el = document.createElement("div");
   el.className = "msg " + (mine ? "mine" : "theirs");
+
   const meta = document.createElement("div");
   meta.className = "meta";
+  const metaText = document.createElement("span");
+  metaText.className = "meta-text";
+  meta.append(metaText);
+  let metaIcon = null;
+  if (mine) {
+    metaIcon = document.createElement("span");
+    metaIcon.className = "meta-icon";
+    meta.append(metaIcon);
+  }
+
   const timeStr = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const renderTick = (status) => {
+    if (!metaIcon) return;
+    if (status === "sending") {
+      const spinner = document.createElement("span");
+      spinner.className = "mini-spinner";
+      metaIcon.replaceChildren(spinner);
+    } else if (status === "failed") {
+      metaIcon.innerHTML = '<svg class="tick tick-error" viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="5.4"/><path d="M7 4.2v3.4M7 9.6v.01"/></svg>';
+    } else {
+      metaIcon.innerHTML = '<svg class="tick" viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path class="tick-path" d="M2.5 7.6l3 3 6-7.2"/></svg>';
+    }
+  };
+  let lastStatus = null;
   const setStatus = (status, errMsg = "") => {
     el.classList.toggle("sending", status === "sending");
     el.classList.toggle("failed", status === "failed");
     if (!mine) {
-      meta.textContent = `Peer · ${timeStr()}`;
+      metaText.textContent = `Peer · ${timeStr()}`;
     } else if (status === "sending") {
-      meta.textContent = "You · Sending…";
+      metaText.textContent = "You · Sending…";
     } else if (status === "failed") {
-      meta.textContent = errMsg ? `You · Not sent (${errMsg})` : "You · Not sent";
+      metaText.textContent = errMsg ? `You · Not sent (${errMsg})` : "You · Not sent";
     } else {
-      meta.textContent = `You · ${timeStr()} · sent`;
+      metaText.textContent = `You · ${timeStr()}`;
+    }
+    // Only re-render the icon when the status actually changes.
+    if (mine && status !== lastStatus) {
+      lastStatus = status;
+      renderTick(status);
     }
   };
   setStatus(initialStatus);
 
   if (kind === "text") {
-    el.textContent = data.text;
+    const bubble = document.createElement("span");
+    bubble.className = "bubble-text";
+    bubble.textContent = data.text;
+    el.append(bubble);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "copy-btn";
+    copyBtn.setAttribute("aria-label", "Copy message");
+    copyBtn.title = "Copy";
+    copyBtn.innerHTML = '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="9" height="9" rx="1.8"/><path d="M13 7V5a1.8 1.8 0 0 0-1.8-1.8H5A1.8 1.8 0 0 0 3.2 5v6.2A1.8 1.8 0 0 0 5 13h2"/></svg>';
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(data.text);
+        toast("Copied", "ok");
+      } catch {
+        toast("Could not copy automatically", "err");
+      }
+    };
+    el.append(copyBtn);
   } else if (kind === "file") {
     const url = URL.createObjectURL(data.blob);
     if (data.blob.type.startsWith("image/")) {
@@ -893,21 +1188,27 @@ function addMessage(kind, data, mine, initialStatus = "sent") {
   el.append(meta);
   const tl = $("timeline");
   const stick = mine || isNearBottom(tl);
+  const positions = flipSnapshot();
   tl.append(el);
   if (stick) {
-    el.scrollIntoView({ block: "end" });
+    // Instant stick-to-bottom; FLIP (measured after the scroll) provides the glide.
+    el.scrollIntoView({ block: "end", behavior: "auto" });
     $("new-msg-pill").hidden = true;
   } else {
     $("new-msg-pill").hidden = false;
   }
+  flipPlay(positions);
   return { el, setStatus };
 }
 
 function system(text) {
   const el = document.createElement("div");
   el.className = "msg sys"; el.textContent = text;
-  $("timeline").append(el);
-  el.scrollIntoView({ block: "end" });
+  const tl = $("timeline");
+  const positions = flipSnapshot();
+  tl.append(el);
+  el.scrollIntoView({ block: "end", behavior: "auto" });
+  flipPlay(positions);
 }
 
 function setPeer(text, kind) {
@@ -949,6 +1250,7 @@ function inviteFromHash() {
 }
 
 async function connectFromInvite() {
+  if (!chatEngineReady) return;
   const addr = inviteFromHash();
   if (!addr) return;
   try {

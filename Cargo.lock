@@ -1082,6 +1082,7 @@ dependencies = [
  "httparse",
  "reqwest",
  "serde",
+ "serde_json",
  "url",
  "webbrowser",
 ]
