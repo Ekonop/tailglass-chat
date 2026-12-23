@@ -415,9 +415,15 @@ async function startProviderSignIn(provider) {
     }));
     const { beginSignIn } = await import("./firebase-auth.js");
     await beginSignIn(provider);
-  } catch {
+  } catch (err) {
+    console.error("Provider sign-in failed", err);
     sessionStorage.removeItem(PROVIDER_REDIRECT_KEY);
-    showAuthError("Could not open provider sign-in. Please try again.");
+    const code = String(err?.code || "");
+    showAuthError(code === "auth/unauthorized-domain"
+      ? "This sign-in domain is not authorized. Please use the deployed Tailglass address."
+      : code === "auth/operation-not-allowed"
+        ? "Google sign-in is not enabled for this app."
+        : "Could not open provider sign-in. Please try again.");
   } finally {
     $("google-signin").disabled = false;
     $("github-signin").disabled = false;
@@ -466,10 +472,6 @@ $("provider-cancel").onclick = async () => {
 // Navigation buttons inside onboarding
 $("tab-signin").onclick = () => setAuthMode("signin");
 $("tab-signup").onclick = () => setAuthMode("signup");
-$("ob-guest").onclick = () => {
-  closeOnboarding();
-  toast("Guest session ready");
-};
 
 $("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -755,11 +757,14 @@ if (desktopSignIn) {
 openOnboarding();
 $("provider-options").hidden = !providerEnabled;
 $("github-signin").hidden = import.meta.env.VITE_FIREBASE_GITHUB_ENABLED !== "true";
-if (providerEnabled && providerRedirect) {
+if (providerEnabled) {
   void import("./firebase-auth.js").then(async ({ resumeSignIn }) => {
     providerUser = await resumeSignIn();
     if (providerUser) await completeProviderSignIn();
-  }).catch(() => showAuthError("Provider sign-in could not be completed. Please try again."));
+  }).catch((err) => {
+    console.error("Provider sign-in completion failed", err);
+    showAuthError("Provider sign-in could not be completed. Please try again.");
+  });
 }
 $("start-btn").disabled = true;
 $("join-btn").disabled = true;

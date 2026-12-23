@@ -39,11 +39,14 @@ desktop binary.
 ### Firebase sign-in providers
 
 Tailglass uses the `tailglass-chat-auth` Firebase project for Google sign-in.
-The Vercel site proxies `/__/auth/*` to Firebase Hosting so the redirect
-helper shares the sign-in page origin. Set the public web SDK variables from
-`web/.env.example` at build time and set `FIREBASE_PROJECT_ID` on the server.
-Apply `web/api/migrations/001-firebase-auth.sql` before enabling the provider.
-Authorize the deployed site and its `/__/auth/handler` callback in Firebase.
+The web SDK defaults to `tailglass-chat-auth.firebaseapp.com` as its auth
+domain so Firebase's redirect helper does not run behind the app's COOP/COEP
+headers. Set the public web SDK variables from `web/.env.example` at build
+time and set `FIREBASE_PROJECT_ID` on the server. `VITE_FIREBASE_AUTH_DOMAIN`
+is an optional override; if you use a custom auth domain, also proxy
+`/__/auth/*` to Firebase and authorize that domain and its callback in
+Firebase. Apply `web/api/migrations/001-firebase-auth.sql` before enabling the
+provider. Authorize the deployed site in Firebase.
 
 `/api/oauth` verifies the Firebase ID token and maps its UID to a Tailglass
 account. The first sign-in asks the user to choose a username. Existing

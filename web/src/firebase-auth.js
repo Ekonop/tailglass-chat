@@ -10,11 +10,16 @@ import {
   signOut,
 } from "firebase/auth";
 
+const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+// Use Firebase's auth helper origin rather than proxying it through Vercel.
+// The app sets COOP/COEP headers, which can break Firebase's redirect helper.
+const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || `${projectId}.firebaseapp.com`;
+
 const auth = initializeAuth(initializeApp({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  authDomain: location.host,
+  projectId,
+  authDomain,
 }), {
   persistence: browserSessionPersistence,
   popupRedirectResolver: browserPopupRedirectResolver,
