@@ -12,6 +12,9 @@
     "test": "node --test api/",
     "verify:dev": "node --test api/"
   },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  },
   "devDependencies": {
     "vite": "^6.0.0"
   },
