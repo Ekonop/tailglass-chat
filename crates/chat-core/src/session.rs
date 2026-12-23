@@ -61,6 +61,12 @@ enum Command {
     SendText(String),
     SendFile(PathBuf),
     SendVoice(VoiceItem),
+    SendDone {
+        id: u64,
+        addr: String,
+        label: &'static str,
+        result: Result<(), String>,
+    },
     SaveFile { id: u64 },
     SetFocused(bool),
     Shutdown,
@@ -150,6 +156,7 @@ impl Session {
             latest: latest.clone(),
             events: events.clone(),
             waker: waker.clone(),
+            cmd_tx: cmd_tx.clone(),
             incoming_tx,
             downloads_dir: downloads_dir.clone(),
         };
@@ -176,9 +183,9 @@ impl Session {
         std::mem::take(&mut *self.events.lock().unwrap())
     }
 
-    /// Replaces the waker with one that calls `cb` on state change.
+    /// Replaces the waker callback in place so the background driver wakes the UI.
     pub fn set_waker(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
-        self.waker = Waker::new(cb);
+        self.waker.set_callback(cb);
     }
 
     /// The waker, so the UI can query `take()`.
@@ -255,6 +262,7 @@ struct Driver {
     latest: Arc<Mutex<Arc<Snapshot>>>,
     events: Arc<Mutex<Vec<Event>>>,
     waker: Waker,
+    cmd_tx: mpsc::UnboundedSender<Command>,
     incoming_tx: mpsc::Sender<Incoming>,
     downloads_dir: PathBuf,
 }
@@ -285,9 +293,15 @@ impl Driver {
                     match cmd {
                         Some(Command::Listen) => self.do_listen().await,
                         Some(Command::Join(addr)) => self.do_join(&addr).await,
-                        Some(Command::SendText(text)) => self.do_send_text(text).await,
+                        Some(Command::SendText(text)) => self.do_send_text(text),
                         Some(Command::SendFile(path)) => self.do_send_file(path).await,
-                        Some(Command::SendVoice(voice)) => self.do_send_voice(voice).await,
+                        Some(Command::SendVoice(voice)) => self.do_send_voice(voice),
+                        Some(Command::SendDone {
+                            id,
+                            addr,
+                            label,
+                            result,
+                        }) => self.handle_send_done(id, &addr, label, result),
                         Some(Command::SaveFile { id }) => self.do_save_file(id),
                         Some(Command::SetFocused(f)) => {
                             self.config.focused.store(f, std::sync::atomic::Ordering::SeqCst);
@@ -353,23 +367,32 @@ impl Driver {
         self.state.banner = None;
         self.publish();
 
-        match self
-            .send_envelope(addr, &Meta::Hello { reply_to: our_addr }, &[])
-            .await
-        {
+        match send_envelope(&self.transport, addr, &Meta::Hello { reply_to: our_addr }, &[]).await {
             Ok(()) => match self.transport.ping(addr).await {
                 Ok(ms) => {
                     let path = self.transport.status(addr).await.path;
                     self.set_peer_state(addr, state_from_path(path), Some(ms));
                 }
                 Err(e) => {
-                    self.state.banner = Some(format!("Peer unreachable: {e}"));
-                    self.set_peer_state(addr, ConnState::Error, None);
+                    let already_live = matches!(
+                        self.state.peer.as_ref().map(|p| p.state),
+                        Some(ConnState::Relayed | ConnState::DirectUdp)
+                    );
+                    if !already_live {
+                        self.state.banner = Some(format!("Peer unreachable: {e}"));
+                        self.set_peer_state(addr, ConnState::Error, None);
+                    }
                 }
             },
             Err(e) => {
-                self.state.banner = Some(format!("Handshake failed: {e}"));
-                self.set_peer_state(addr, ConnState::Error, None);
+                let already_live = matches!(
+                    self.state.peer.as_ref().map(|p| p.state),
+                    Some(ConnState::Relayed | ConnState::DirectUdp)
+                );
+                if !already_live {
+                    self.state.banner = Some(format!("Handshake failed: {e}"));
+                    self.set_peer_state(addr, ConnState::Error, None);
+                }
             }
         }
     }
@@ -403,18 +426,53 @@ impl Driver {
         }
     }
 
-    async fn send_envelope(&self, addr: &str, meta: &Meta, payload: &[u8]) -> anyhow::Result<()> {
-        let port = meta.port();
-        let mut conn = self.transport.dial(addr, port).await?;
-        let wire = wire::encode(meta, payload);
-        conn.write_all(&wire).await?;
-        conn.shutdown().await?; // half-close, like closeWrite()
-        let mut sink = Vec::new();
-        let _ = conn.read_to_end(&mut sink).await;
-        Ok(())
+    fn spawn_send(&self, id: u64, addr: String, label: &'static str, meta: Meta, payload: Vec<u8>) {
+        let transport = self.transport.clone();
+        let tx = self.cmd_tx.clone();
+        tokio::spawn(async move {
+            let res = send_envelope(&transport, &addr, &meta, &payload)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Command::SendDone {
+                id,
+                addr,
+                label,
+                result: res,
+            });
+        });
     }
 
-    async fn do_send_text(&mut self, text: String) {
+    fn handle_send_done(
+        &mut self,
+        id: u64,
+        addr: &str,
+        label: &'static str,
+        result: Result<(), String>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.set_delivery(id, Delivery::Sent, None);
+                self.state.banner = None;
+                let needs_promote = !matches!(
+                    self.state.peer.as_ref().map(|p| p.state),
+                    Some(ConnState::DirectUdp | ConnState::Relayed)
+                );
+                if needs_promote {
+                    self.set_peer_state(addr, ConnState::Relayed, None);
+                    return;
+                }
+            }
+            Err(e) => {
+                self.set_delivery(id, Delivery::Failed, Some(e.clone()));
+                self.state.banner = Some(format!("{label} failed: {e}"));
+                self.set_peer_state(addr, ConnState::Error, None);
+                return;
+            }
+        }
+        self.publish();
+    }
+
+    fn do_send_text(&mut self, text: String) {
         let Some(addr) = self.state.peer_addr.clone() else {
             self.state.banner = Some("No peer to send to".into());
             self.publish();
@@ -422,21 +480,7 @@ impl Driver {
         };
         let id = self.new_item(true, ItemKind::Text(text.clone()), Delivery::Sending);
         self.publish();
-        match self
-            .send_envelope(&addr, &Meta::Text, text.as_bytes())
-            .await
-        {
-            Ok(()) => {
-                self.set_delivery(id, Delivery::Sent, None);
-                self.state.banner = None;
-            }
-            Err(e) => {
-                self.set_delivery(id, Delivery::Failed, Some(e.to_string()));
-                self.state.banner = Some(format!("Send failed: {e}"));
-                self.set_peer_state(&addr, ConnState::Error, None);
-            }
-        }
-        self.publish();
+        self.spawn_send(id, addr, "Send", Meta::Text, text.into_bytes());
     }
 
     async fn do_send_file(&mut self, path: PathBuf) {
@@ -479,21 +523,10 @@ impl Driver {
         let id = self.new_item(true, ItemKind::File(item), Delivery::Sending);
         self.publish();
         let meta = Meta::File { name, mime };
-        match self.send_envelope(&addr, &meta, &data).await {
-            Ok(()) => {
-                self.set_delivery(id, Delivery::Sent, None);
-                self.state.banner = None;
-            }
-            Err(e) => {
-                self.set_delivery(id, Delivery::Failed, Some(e.to_string()));
-                self.state.banner = Some(format!("File send failed: {e}"));
-                self.set_peer_state(&addr, ConnState::Error, None);
-            }
-        }
-        self.publish();
+        self.spawn_send(id, addr, "File send", meta, data);
     }
 
-    async fn do_send_voice(&mut self, voice: VoiceItem) {
+    fn do_send_voice(&mut self, voice: VoiceItem) {
         let Some(addr) = self.state.peer_addr.clone() else {
             self.state.banner = Some("No peer to send to".into());
             self.publish();
@@ -508,21 +541,10 @@ impl Driver {
             mime: voice.mime.clone(),
             duration: voice.duration,
         };
-        let data = voice.data.clone();
+        let data = voice.data.as_ref().clone();
         let id = self.new_item(true, ItemKind::Voice(voice), Delivery::Sending);
         self.publish();
-        match self.send_envelope(&addr, &meta, &data).await {
-            Ok(()) => {
-                self.set_delivery(id, Delivery::Sent, None);
-                self.state.banner = None;
-            }
-            Err(e) => {
-                self.set_delivery(id, Delivery::Failed, Some(e.to_string()));
-                self.state.banner = Some(format!("Voice send failed: {e}"));
-                self.set_peer_state(&addr, ConnState::Error, None);
-            }
-        }
-        self.publish();
+        self.spawn_send(id, addr, "Voice send", meta, data);
     }
 
     fn do_save_file(&mut self, id: u64) {
@@ -666,6 +688,30 @@ enum Inbound {
     },
     Legacy(Vec<u8>),
     Error(String),
+}
+
+/// Sends one `TCH1` envelope with explicit timeouts so a slow peer close can
+/// never stall outbound sends or freeze the session loop.
+async fn send_envelope(
+    transport: &Arc<dyn Transport>,
+    addr: &str,
+    meta: &Meta,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let port = meta.port();
+    let mut conn = tokio::time::timeout(Duration::from_secs(10), transport.dial(addr, port))
+        .await
+        .map_err(|_| anyhow::anyhow!("dial timed out"))??;
+    let wire = wire::encode(meta, payload);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        conn.write_all(&wire).await?;
+        conn.shutdown().await // half-close, like closeWrite()
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("write timed out"))??;
+    let mut sink = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut sink)).await;
+    Ok(())
 }
 
 async fn read_inbound(mut inc: Incoming, limits: Limits, image_limits: ImageLimits) -> Inbound {

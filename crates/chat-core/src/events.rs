@@ -151,6 +151,11 @@ impl Waker {
         Self(Arc::new(inner))
     }
 
+    /// Updates the callback in place so all clones of this `Waker` stay wired.
+    pub fn set_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.0.cb.lock().unwrap() = Some(cb);
+    }
+
     /// Signals that a redraw is needed.
     pub fn wake(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
