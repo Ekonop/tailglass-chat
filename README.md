@@ -11,6 +11,7 @@
 [![UI](https://img.shields.io/badge/UI-rust--glass-6E8BFF.svg)](https://github.com/MasterKPG/rust-glass)
 [![Transport](https://img.shields.io/badge/transport-tailcat--rs-blueviolet.svg)](https://github.com/spullara/tailcat-rs)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![Deploy web client with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/Ekonop/tailglass-chat&root-directory=web&build-command=npm%20run%20build&output-directory=dist)
 
 No accounts. No servers holding your messages. No control plane. Two people, a
 `tc…` address shared over any channel you trust, and end-to-end WireGuard

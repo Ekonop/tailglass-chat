@@ -252,3 +252,35 @@ immutable snapshot. An alternate `egui`/`eframe` binary could wrap the same core
    text, a file, and a voice note (hermetic, no public relays).
 3. Manual interop checklist: native↔native and native↔browser `tailcatchat`.
 4. `cargo build --release`, README with system deps, and this document.
+
+## Appendix: `eframe` / `egui` (what they are, and why rust-glass here)
+
+**`egui`** is an immediate-mode GUI library for Rust: you describe the whole UI
+every frame from a single `update(&mut self, ctx)` function. It is
+platform-agnostic and renders through a pluggable backend. `egui` itself draws
+nothing to a window; it produces meshes/textures that a backend paints.
+
+**`eframe`** is the *official application framework* around `egui`. It owns the
+window, the event loop, the GPU/GL context, persistence, and web (wasm) support,
+and calls your `egui::App::update`. In one line:
+
+```
+eframe  =  egui (immediate-mode core)  +  native/web host (winit + glow/wgpu)
+```
+
+Backends: `egui_glow` (OpenGL) and `egui-wgpu` (wgpu). Both `egui` and `eframe`
+are at **0.38.1** on crates.io (checked 2026-12).
+
+**Why Tailglass uses `rust-glass` instead of `eframe`:** `rust-glass` is a
+standalone immediate-mode framework inspired by `egui`, but it ships its own GPU
+renderer (wgpu 30) with Liquid-Glass blur/refraction, springs, AccessKit, cosmic
+text, and a widget set (panels, modals, sheets, toasts) we want for a native
+"messenger" feel. It is **not** an `egui` plugin and we do not embed `egui` in it.
+
+**Keeping the seam open:** the brief allows an `eframe` fallback if `rust-glass`
+ever hits a hard Linux blocker. That is why all UI-facing state lives in immutable
+`chat_core::Snapshot`s and all actions are commands to `chat_core::Session`. A
+future `crates/chat-ui-eframe` binary could `impl eframe::App` and render the same
+snapshots, swapping `eframe = "0.38"` in for `rust-glass = "0.4"` with zero changes
+to `chat-core`. No such fallback is currently needed: `rust-glass` builds and runs
+on this machine (Vulkan 1.4 / AMD Radeon 780M, Wayland + X11).

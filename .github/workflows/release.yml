@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libpulse-dev libasound2-dev \
+            libxkbcommon-dev clang mold libvulkan-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --bin tailglass-chat
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar -czf dist/tailglass-chat-${{ github.ref_name }}-x86_64-linux.tar.gz \
+            -C target/release tailglass-chat
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz
+          generate_release_notes: true
