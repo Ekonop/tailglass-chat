@@ -567,6 +567,13 @@ if (localStorage.getItem(ONBOARDED_KEY) === "1" || hasInviteHash) {
   $("onboarding").classList.add("hidden");
 }
 
+function tgListen(opts) {
+  return globalThis.tgListen(opts);
+}
+function tgDial(opts) {
+  return globalThis.tgDial(opts);
+}
+
 try {
   await init();
   P = ports();
@@ -649,9 +656,6 @@ async function startListener() {
     throw e;
   }
 }
-
-const tgListen = (opts) => globalThis.tgListen(opts);
-const tgDial = (opts) => globalThis.tgDial(opts);
 
 // ---- join -----------------------------------------------------------------
 $("join-btn").onclick = () => {
