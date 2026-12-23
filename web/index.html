@@ -212,7 +212,7 @@
 
     <main class="chat">
       <header class="chat-head">
-        <button class="icon-btn mobile-only" id="drawer-open" aria-label="Open rooms and account">
+        <button class="icon-btn mobile-only" id="drawer-open" aria-label="Open rooms and account" aria-expanded="false" aria-controls="sidebar">
           <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
         </button>
         <div class="chat-title-group">
@@ -289,21 +289,21 @@
           </label>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Enter to send</div>
+              <label class="setting-label" for="set-enter-send">Enter to send</label>
               <div class="setting-desc">Press Enter to send messages, Shift+Enter for newline.</div>
             </div>
             <label class="switch"><input type="checkbox" id="set-enter-send" checked /><span></span></label>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Auto-play voice notes</div>
+              <label class="setting-label" for="set-autoplay-voice">Auto-play voice notes</label>
               <div class="setting-desc">Play incoming voice messages automatically.</div>
             </div>
             <label class="switch"><input type="checkbox" id="set-autoplay-voice" /><span></span></label>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Notifications</div>
+              <label class="setting-label" for="set-notifications">Notifications</label>
               <div class="setting-desc">Alert when a message arrives while the tab is unfocused.</div>
             </div>
             <label class="switch"><input type="checkbox" id="set-notifications" checked /><span></span></label>

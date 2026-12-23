@@ -1,0 +1,17 @@
+[package]
+name = "egui-glass"
+description = "Liquid-Glass visual language and widgets for egui/eframe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+egui = "0.31"
+egui-wgpu = { version = "0.31", optional = true }
+wgpu = { version = "24", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[features]
+default = []
+blur = ["dep:egui-wgpu", "dep:wgpu", "dep:bytemuck"]

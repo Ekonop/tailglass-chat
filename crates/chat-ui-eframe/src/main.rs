@@ -11,12 +11,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chat_core::events::{ChatItem, ConnState, Delivery, FileItem, ItemKind, Snapshot, VoiceItem};
+use chat_core::identity;
 use chat_core::tailcat_transport::{TailcatConfig, TailcatTransport};
 use chat_core::{Session, SessionConfig};
 use eframe::egui::{
     self, Align, Color32, ColorImage, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea,
     Stroke, TextureHandle, TextureOptions, Vec2,
 };
+use egui_glass::widgets as glass;
 use settings::Settings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,15 +47,22 @@ struct TailglassApp {
 
 impl TailglassApp {
     fn new(cc: &eframe::CreationContext<'_>, initial_invite: Option<String>) -> Self {
-        theme::apply(&cc.egui_ctx);
+        egui_glass::theme::apply(&cc.egui_ctx);
         let settings = Settings::load();
         let derp = if settings.derp_map_url.trim().is_empty() {
             None
         } else {
             Some(settings.derp_map_url.clone())
         };
+        let key = match identity::load_or_create_key(&settings::config_dir(), settings.persist_identity) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::warn!("could not load persistent identity: {e}");
+                None
+            }
+        };
         let transport = Arc::new(TailcatTransport::new(TailcatConfig {
-            key: None,
+            key,
             derp_map_url: derp,
         }));
         let mut cfg = SessionConfig::default();
@@ -524,7 +533,7 @@ impl TailglassApp {
         self.show_qr = open;
     }
 
-    fn render_settings_modal(&mut self, ctx: &egui::Context) {
+    fn render_settings_modal(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         if !self.show_settings {
             return;
         }
@@ -556,24 +565,35 @@ impl TailglassApp {
                                 .desired_width(f32::INFINITY),
                         );
                         ui.add_space(8.0);
-                        ui.checkbox(
+                        glass::glass_toggle(
+                            ui,
                             &mut self.settings.enter_to_send,
                             "Press Enter to send (Shift+Enter for newline)",
                         );
-                        ui.checkbox(
+                        glass::glass_toggle(
+                            ui,
                             &mut self.settings.notifications,
                             "Desktop notifications when unfocused",
                         );
-                        ui.checkbox(
+                        glass::glass_toggle(
+                            ui,
                             &mut self.settings.autoplay_voice,
                             "Auto-play received voice notes",
                         );
                     }
                     SettingsTab::Identity => {
-                        ui.checkbox(
+                        glass::glass_toggle(
+                            ui,
                             &mut self.settings.persist_identity,
-                            "Persist identity key across launches",
+                            "Persist identity key across launches (0600)",
                         );
+                        ui.add_space(8.0);
+                        if ui.button("Rotate identity key").clicked() {
+                            match identity::rotate_key(&settings::config_dir()) {
+                                Ok(_) => self.show_toast("Identity rotated — applies on next launch"),
+                                Err(e) => self.show_toast(format!("Rotate failed: {e}")),
+                            }
+                        }
                         ui.add_space(10.0);
                         ui.label(RichText::new("Downloads folder").size(12.0).color(theme::MUTED));
                         let mut dl = self.settings.downloads_dir.display().to_string();
@@ -582,6 +602,18 @@ impl TailglassApp {
                             .changed()
                         {
                             self.settings.downloads_dir = std::path::PathBuf::from(dl);
+                        }
+                        if let Some(local) = &snap.local_addr {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Your fingerprint: {}",
+                                    identity::fingerprint_from_str(local)
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(theme::MUTED),
+                            );
                         }
                         ui.add_space(6.0);
                         ui.label(
@@ -657,19 +689,7 @@ impl TailglassApp {
                 return;
             }
             ctx.request_repaint_after(Duration::from_millis(250));
-            egui::Area::new(egui::Id::new("toast"))
-                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -76.0])
-                .order(egui::Order::Foreground)
-                .show(ctx, |ui| {
-                    Frame::new()
-                        .fill(theme::SURFACE_2)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                        .corner_radius(CornerRadius::same(255))
-                        .inner_margin(Margin::symmetric(14, 7))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(msg).size(12.5).color(theme::TEXT));
-                        });
-                });
+            glass::glass_toast(ctx, msg);
         }
     }
 }
@@ -708,7 +728,7 @@ impl eframe::App for TailglassApp {
         self.render_composer(ctx, &snap);
         self.render_timeline(ctx, &snap);
         self.render_qr_modal(ctx, &snap);
-        self.render_settings_modal(ctx);
+        self.render_settings_modal(ctx, &snap);
         self.render_toast(ctx);
     }
 }

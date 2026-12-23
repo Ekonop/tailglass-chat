@@ -141,33 +141,36 @@ alter table profiles enable row level security;
 alter table devices  enable row level security;
 ```
 
-### Key hierarchy (client-side)
+### Key hierarchy (client-side, as shipped)
 
 ```
-password ──Argon2id(password, kdf_salt)──► master_key (never leaves device)
-master_key ──HKDF("profiles-v1")──────────► profile_key  (AES-256-GCM)
-profile_key encrypts the JSON profile; server stores ciphertext + nonce only
-identity X25519 keypair is stored inside the encrypted profile blob
+password + kdf_salt ──PBKDF2-SHA256 (100k)──► master_key (never leaves device)
+master_key ──HKDF("tailglass-auth-v1")────► auth_hash   (sent to server, scrypt-hashed)
+master_key ──HKDF("tailglass-profile-v1")─► profile_key (AES-256-GCM, never leaves device)
 ```
 
-The server can verify a login (`argon2id` compare) and a signed write
-(`pubkey`), but cannot derive `profile_key` without the password.
+The server stores the handle (plaintext), `kdf_salt`, `scrypt` hash of `auth_hash`,
+`pubkey`, and the encrypted profile blob (`ciphertext`, `nonce`, `version`,
+`updated_at`). It cannot derive `profile_key` without the password and never sees
+message content.
 
 ### API (serverless functions on Vercel)
 
-Implemented under `web/api/` (Vercel Node functions, zero required runtime deps;
-uses `@neondatabase/serverless` lazily when `DATABASE_URL` is set, with an
-in-memory store for dev/tests):
+Implemented under `web/api/` (Vercel Node functions using `@neondatabase/serverless`
+when `DATABASE_URL` is set; fails closed in Vercel production without `DATABASE_URL`,
+in-memory fallback for local dev/tests):
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/register` | POST | create user: `handle`, `auth_hash`, `pubkey`, `kdf_salt` (stored with server-side `scrypt` hash; rate-limited) |
+| `/api/salt?handle=…` | GET | return `kdf_salt` (deterministic HMAC fake salt for unknown handles; rate-limited) |
+| `/api/register` | POST | create user: `handle`, `auth_hash`, `pubkey`, `kdf_salt` (`scrypt`-hashed; rate-limited) |
 | `/api/login` | POST | verify client verifier with `scrypt`, return short-lived HS256 JWT + `kdf_salt` + `pubkey` (rate-limited) |
 | `/api/profile` | GET | return `{ ciphertext, nonce, version, updatedAt }` (or `null`) for the caller |
 | `/api/profile` | PUT | store a new ciphertext if `version` matches (CAS; `version: 0` creates v1) |
 
 Schema lives in [`web/api/schema.sql`](../web/api/schema.sql). Tests live in
-`web/api/_lib/profiles.test.ts` (`cd web && npm test`).
+`web/api/_lib/profiles.test.ts` and `web/api/_lib/profile-client.test.ts`
+(`cd web && npm test`).
 
 Example handler skeleton:
 

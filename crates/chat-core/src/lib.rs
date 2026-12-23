@@ -23,6 +23,8 @@ pub mod events;
 #[cfg(feature = "native")]
 pub mod files;
 #[cfg(feature = "native")]
+pub mod identity;
+#[cfg(feature = "native")]
 pub mod image;
 #[cfg(feature = "native")]
 pub mod session;

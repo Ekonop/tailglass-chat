@@ -344,11 +344,11 @@ body {
 
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
 .peer { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); flex-shrink: 0; }
-.dot.ok { background: var(--ok); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); flex-shrink: 0; transition: background 200ms var(--ease-out); }
+.dot.ok { background: var(--ok); animation: connectedPop 240ms var(--ease-out) 1; }
 .dot.warn { background: var(--warn); }
 .dot.err { background: var(--err); }
-.dot.info { background: var(--info); }
+.dot.info { background: var(--info); animation: connectPulse 1.2s ease-in-out infinite; }
 .foot { color: var(--subtle); font-size: 11px; margin: 0; }
 
 /* ---- Chat Pane ---------------------------------------------------------- */
@@ -566,6 +566,7 @@ body {
   background: var(--muted);
   transition: transform 150ms var(--ease-out), background 150ms var(--ease-out);
 }
+.switch input:focus-visible + span { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .switch input:checked + span { background: var(--accent); border-color: transparent; }
 .switch input:checked + span::after { transform: translateX(16px); background: #fff; }
 
@@ -605,6 +606,10 @@ body {
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
   .mobile-only { display: inline-flex; }
+  .btn { min-height: 44px; }
+  .icon-btn { width: 44px; height: 44px; }
+  .input, textarea { font-size: 16px; }
+  .chat-head { padding-top: calc(12px + env(safe-area-inset-top)); }
   .sidebar {
     position: fixed;
     top: 0;
@@ -612,6 +617,8 @@ body {
     bottom: 0;
     width: min(300px, 86vw);
     z-index: 30;
+    padding-top: calc(16px + env(safe-area-inset-top));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
     transform: translateX(-100%);
     transition: transform 220ms var(--ease-out);
   }
@@ -622,6 +629,8 @@ body {
 /* ---- Keyframes ---------------------------------------------------------- */
 @keyframes draw { to { stroke-dashoffset: 0; } }
 @keyframes dotPop { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
+@keyframes connectedPop { 0% { transform: scale(1); } 50% { transform: scale(1.28); } 100% { transform: scale(1); } }
+@keyframes connectPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes stepIn { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }

@@ -13,9 +13,10 @@
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![Deploy web client with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/Ekonop/tailglass-chat&root-directory=web&build-command=npm%20run%20build&output-directory=dist)
 
-No accounts. No servers holding your messages. No control plane. Two people, a
+No account required. No servers holding your messages. Two people, a
 `tc…` address shared over any channel you trust, and end-to-end WireGuard
 encryption handled by [Tailcat](https://github.com/tailscale/tailcat).
+Optional encrypted profile sync and WhatsApp Reverse OTP live on Vercel + Neon.
 
 </div>
 
@@ -59,16 +60,21 @@ chat with someone using the official browser app at
   full `#invite=` URL, or scan a QR code.
 - **Bidirectional handshake** — an automatic Port 100 `hello` exchange so both peers
   can send immediately.
-- **Text messaging** — timestamps, delivery status, `Enter` to send, `Shift+Enter`
-  for a newline, a virtualized timeline that auto-scrolls when pinned to the bottom.
-- **File transfers** — native file picker and window drag-and-drop, progress, inline
-  image previews, safe "Save As", path-traversal and size limits.
+- **Text messaging** — timestamps, delivery status (`Sending…` / `Sent` / `Failed`
+  with inline errors), `Enter` to send, `Shift+Enter` for a newline, non-blocking
+  sends, and auto-scroll.
+- **File transfers** — native file picker and window drag-and-drop, inline image
+  previews, safe save to Downloads (collision-safe filenames), path-traversal and
+  size limits.
 - **Voice notes** — push-to-talk via the mic button (or hold `Enter` in an empty
-  composer), encoded as WebM/Opus so they play directly in the browser.
+  composer on `rust-glass`), encoded as WebM/Opus so they play directly in the
+  browser.
 - **Diagnostics** — a live badge showing **Direct UDP** vs **DERP Relayed** with peer
   latency.
-- **Desktop integration** — Linux notifications when unfocused, clean teardown,
-  `--invite` CLI launch, and a custom `--derp-map` to avoid public relays.
+- **Desktop clients** — `tailglass-chat` (`rust-glass`, Linux) and
+  `tailglass-chat-egui` (`eframe`/`egui`, cross-platform Linux/macOS/Windows).
+- **Desktop integration** — `--invite` CLI launch, custom DERP map setting
+  (`~/.config/tailglass-chat/settings.json`), and clean teardown.
 
 ## Screenshots
 

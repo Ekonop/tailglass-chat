@@ -511,10 +511,12 @@ $("set-reset-all").onclick = () => {
 function openDrawer() {
   $("sidebar").classList.add("open");
   $("drawer-scrim").hidden = false;
+  $("drawer-open").setAttribute("aria-expanded", "true");
 }
 function closeDrawer() {
   $("sidebar").classList.remove("open");
   $("drawer-scrim").hidden = true;
+  $("drawer-open").setAttribute("aria-expanded", "false");
 }
 $("drawer-open").onclick = openDrawer;
 $("drawer-close").onclick = closeDrawer;
