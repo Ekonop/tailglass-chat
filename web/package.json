@@ -6,6 +6,7 @@
   "description": "Browser client for Tailglass Chat (Tailcatchat-compatible)",
   "scripts": {
     "build:wasm": "CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --target wasm32-unknown-unknown -p tailglass-web && wasm-bindgen --target web --out-dir pkg ../target/wasm32-unknown-unknown/release/tailglass_web.wasm",
+    "build:web": "vite build",
     "dev": "npm run build:wasm && vite",
     "build": "npm run build:wasm && vite build",
     "preview": "vite preview",
