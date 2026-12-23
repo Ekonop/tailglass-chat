@@ -1,14 +1,21 @@
 import { defineConfig } from "vite";
+import { resolve } from "node:path";
 
-// The wasm-bindgen output is copied from pkg/; treat it as static assets.
+// Two entry points: the chat client (index.html) and the phone-verification
+// demo (verify-demo.html). Both bundle from src/. Vercel serves `dist/`.
 export default defineConfig({
   root: ".",
   build: {
     outDir: "dist",
     emptyOutDir: true,
     target: "es2022",
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index.html"),
+        verify: resolve(__dirname, "verify-demo.html"),
+      },
+    },
   },
-  // Vercel serves `dist/` as a static site.
   server: { port: 5173 },
   optimizeDeps: { exclude: ["./pkg/tailglass_web.js"] },
 });

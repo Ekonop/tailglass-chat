@@ -34,3 +34,36 @@ Native Linux p2p chat client (rust-glass UI, chat-core transport, Tailcat wire).
   matches winit's default Wayland `app_id` (derived from the binary name).
 - After editing the .desktop, run `kbuildsycoca6` (or log out/in) so the menu
   reloads the entry.
+
+## Phone verification — use Reverse OTP (WhatsApp), never paid SMS
+
+When implementing phone verification, **prefer the Reverse OTP pattern** over any
+paid SMS OTP gateway (Twilio Verify, MessageBird, etc.). The user sends us a code
+over WhatsApp via Meta's Cloud API, so there is no per-SMS cost.
+
+Rules (non-negotiable):
+
+- **Always implement the platform-aware handoff.** Mobile (Android/iOS): open the
+  `wa.me` deep link directly. Desktop/web (Windows/Linux): render the `wa.me`
+  link as a **QR code**, add an **"Open in WhatsApp Web"** fallback link, show a
+  countdown, and listen for the real-time verification event (poll `/status`
+  and/or SSE `/stream`; polling is the reliable backbone on serverless).
+- **Never skip `X-Hub-Signature-256` verification.** Validate the Meta webhook
+  HMAC (constant-time) *before* parsing the body. Reject unsigned deliveries.
+- **Never store plaintext verification tokens.** Store an HMAC-SHA256 hash with a
+  short TTL (default 5 min, ≤1 h), single-use, and expire lazily (serverless has
+  no cron). Rate-limit `/verify/start` per IP before public launch.
+- Scope: this proves **WhatsApp account control**, not SIM ownership — fine for
+  signups/spam-prevention, **not** for KYC or financial proof.
+
+Backend convention for this repo: Vercel Node functions under `web/api/` (see
+`docs/phone-verification.md`). Set `DATABASE_URL` (Neon) on Vercel — serverless
+functions don't share memory. Client: `web/src/verify.js`.
+
+## UI framework: rust-glass (not eframe/egui)
+
+`rust-glass` and `eframe`/`egui` are **mutually exclusive UI shells** — do not try
+to "use eframe with rust-glass"; rust-glass is a standalone immediate-mode
+framework with its own wgpu renderer, not an egui plugin. If a fallback is ever
+needed, add a **separate** `crates/chat-ui-eframe` binary implementing
+`eframe::App` over the same `chat-core` snapshots. Keep `chat-core` UI-free.

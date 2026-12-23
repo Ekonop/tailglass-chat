@@ -229,3 +229,19 @@ vercel --prod
   loses the profile key — that is the point).
 - No central message history. Tailcat is still peer-to-peer; profiles are just
   an encrypted side-channel for identity and settings.
+
+
+---
+
+## Phone verification (Reverse OTP)
+
+Phone verification here is **not** SMS-based. It uses the zero-cost Reverse OTP
+pattern over the WhatsApp Cloud API (user sends us `VERIFY-<token>`; a signed
+Meta webhook confirms it). Backend lives under `web/api/verify/*`; client flow is
+`web/src/verify.js`; full design, security model, and Neon DDL are in
+[`phone-verification.md`](./phone-verification.md).
+
+Vercel **Hobby** notes for this feature: functions are capped near 10 s (the SSE
+stream self-limits to ~8 s and hands off to polling), there is **no cron** (we
+expire sessions lazily on read), and serverless functions **do not share memory**
+— set `DATABASE_URL` (Neon free tier) so sessions are visible across instances.

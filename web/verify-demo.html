@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <title>Verify your phone — Tailglass</title>
+  <style>
+    :root { --bg:#0e0f12; --card:#1a1d23; --line:#262a31; --text:#e6e8ec; --muted:#8b949e; --accent:#6e8bff; --ok:#3fb950; --err:#f85149; }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:radial-gradient(800px 600px at 70% 20%,#1b2a4a22,transparent),var(--bg); color:var(--text); font-family:-apple-system,system-ui,"Segoe UI",Inter,sans-serif; }
+    .card { width:min(420px,92vw); background:var(--card); border:1px solid var(--line); border-radius:18px; padding:24px; text-align:center; }
+    h1 { font-size:19px; margin:0 0 4px; }
+    p.sub { color:var(--muted); font-size:13px; margin:0 0 18px; }
+    .qr { width:240px; height:240px; margin:0 auto; background:#fff; border-radius:14px; padding:12px; display:grid; place-items:center; }
+    .qr canvas, .qr img { width:100%; height:100%; image-rendering:pixelated; }
+    .wa { margin-top:14px; font-size:13px; }
+    .wa a { color:var(--accent); text-decoration:none; }
+    .wa a:hover { text-decoration:underline; }
+    .timer { margin-top:16px; color:var(--muted); font-variant-numeric:tabular-nums; font-size:13px; }
+    .btn { margin-top:18px; width:100%; border:none; background:var(--accent); color:#fff; padding:12px; border-radius:12px; font-weight:600; font-size:14px; cursor:pointer; }
+    .btn.secondary { background:#22262d; border:1px solid var(--line); color:var(--text); }
+    .status { margin-top:16px; font-size:14px; min-height:20px; }
+    .status.ok { color:var(--ok); } .status.err { color:var(--err); }
+    .hidden { display:none; }
+    .spinner { width:18px; height:18px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; display:inline-block; vertical-align:middle; animation:spin .7s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .count { color:var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Verify your phone</h1>
+    <p class="sub">Zero-SMS verification via WhatsApp. No message charges.</p>
+
+    <div id="idle">
+      <button id="begin" class="btn">Continue with WhatsApp</button>
+      <p class="sub" style="margin-top:12px">We’ll open your own WhatsApp so you can send a short code.</p>
+    </div>
+
+    <div id="flow" class="hidden">
+      <div id="qrbox" class="qr"><div class="spinner"></div></div>
+      <div class="wa">
+        <a id="waweb" href="#" target="_blank" rel="noopener">Open in WhatsApp Web</a>
+        <span style="color:var(--muted)"> · </span>
+        <a id="wamobile" href="#">Open WhatsApp</a>
+      </div>
+      <div class="timer">Link expires in <span id="cd" class="count">5:00</span></div>
+      <div class="status" id="status"></div>
+      <button id="retry" class="btn secondary hidden">Start over</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import { VerificationFlow, isMobile, whatsappWebLink } from "./src/verify.js";
+
+    const $ = (id) => document.getElementById(id);
+    const flow = new VerificationFlow({
+      onStart: (s) => renderStart(s),
+      onError: (e) => setStatus(String(e), "err"),
+    }).onComplete((status) => {
+      if (status === "verified") {
+        setStatus("✓ Verified! Continuing…", "ok");
+        setTimeout(() => { $("flow").classList.add("hidden"); $("idle").classList.remove("hidden"); }, 1500);
+      } else if (status === "expired") {
+        setStatus("This link expired. Start over.", "err");
+        $("retry").classList.remove("hidden");
+      }
+    });
+
+    let countdown = null;
+
+    function renderStart(s) {
+      $("idle").classList.add("hidden");
+      $("flow").classList.remove("hidden");
+      $("retry").classList.add("hidden");
+      setStatus("Waiting for your WhatsApp message…");
+
+      // Deep link paths.
+      $("wamobile").href = s.waLink;
+      $("waweb").href = whatsappWebLink(s.waLink);
+
+      // On mobile, jump straight into WhatsApp.
+      if (isMobile()) {
+        try { window.location.href = s.waLink; } catch { /* user can tap the link */ }
+      } else {
+        renderQr(s.waLink);
+      }
+      startCountdown(s.ttlSeconds);
+    }
+
+    async function renderQr(text) {
+      $("qrbox").innerHTML = '<div class="spinner"></div>';
+      try {
+        // Lazy-load a tiny QR lib only when needed on desktop.
+        const QR = (await import("https://esm.sh/qrcode@1.5.4")).default;
+        const canvas = document.createElement("canvas");
+        await QR.toCanvas(canvas, text, { width: 240, margin: 1 });
+        $("qrbox").innerHTML = "";
+        $("qrbox").appendChild(canvas);
+      } catch {
+        $("qrbox").textContent = "QR unavailable — use the link below.";
+      }
+    }
+
+    function startCountdown(ttl) {
+      if (countdown) clearInterval(countdown);
+      const end = Date.now() + ttl * 1000;
+      const tick = () => {
+        const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+        const m = Math.floor(left / 60), s = left % 60;
+        $("cd").textContent = `${m}:${String(s).padStart(2, "0")}`;
+        if (left <= 0) clearInterval(countdown);
+      };
+      tick();
+      countdown = setInterval(tick, 1000);
+    }
+
+    function setStatus(text, kind) {
+      const el = $("status");
+      el.textContent = text;
+      el.className = "status" + (kind ? " " + kind : "");
+    }
+
+    $("begin").onclick = async () => {
+      try { await flow.start(); } catch (e) { setStatus(String(e.message || e), "err"); }
+    };
+    $("retry").onclick = async () => {
+      try { await flow.start(); } catch (e) { setStatus(String(e.message || e), "err"); }
+    };
+  </script>
+</body>
+</html>
