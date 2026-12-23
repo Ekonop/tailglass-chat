@@ -61,6 +61,11 @@ pub trait Transport: Send + Sync {
     /// Reports the path kind and latency for `addr` if currently known.
     fn status<'a>(&'a self, addr: &'a str) -> BoxFuture<'a, TransportStatus>;
 
+    /// Drops any cached connection/client for `addr` so the next dial reconnects.
+    fn forget<'a>(&'a self, _addr: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     /// Releases resources.
     fn close(&self) -> BoxFuture<'_, ()>;
 }

@@ -147,6 +147,12 @@ impl Transport for TailcatTransport {
         })
     }
 
+    fn forget<'a>(&'a self, addr: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            TailcatTransport::forget(self, addr).await;
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Some(server) = self.server.lock().await.take() {

@@ -624,6 +624,15 @@ impl Driver {
             Inbound::Text(text) => {
                 self.new_item(false, ItemKind::Text(text), Delivery::Sent);
                 self.state.unread += 1;
+                if !matches!(
+                    self.state.peer.as_ref().map(|p| p.state),
+                    Some(ConnState::DirectUdp | ConnState::Relayed)
+                ) {
+                    if let Some(addr) = self.state.peer_addr.clone() {
+                        self.state.banner = None;
+                        self.set_peer_state(&addr, ConnState::Relayed, None);
+                    }
+                }
                 self.publish();
                 self.notify("New message");
             }
@@ -707,11 +716,20 @@ async fn send_envelope(
     payload: &[u8],
 ) -> anyhow::Result<()> {
     let port = meta.port();
-    let mut conn = tokio::time::timeout(Duration::from_secs(10), transport.dial(addr, port))
-        .await
-        .map_err(|_| anyhow::anyhow!("dial timed out"))??;
+    let mut conn = match tokio::time::timeout(Duration::from_secs(25), transport.dial(addr, port)).await
+    {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            transport.forget(addr).await;
+            return Err(e);
+        }
+        Err(_) => {
+            transport.forget(addr).await;
+            return Err(anyhow::anyhow!("dial timed out (25s)"));
+        }
+    };
     let wire = wire::encode(meta, payload);
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         conn.write_all(&wire).await?;
         conn.shutdown().await // half-close, like closeWrite()
     })
