@@ -15,10 +15,41 @@ const DERP_MAP_URL = new URL("./derpmap.json", location.href).toString();
 const KEY_STORAGE = "tailglass-web-key";
 const ONBOARDED_KEY = "tailglass-onboarded";
 const SALT_CACHE_PREFIX = "tailglass-salt:";
+const SETTINGS_KEY = "tailglass-settings";
+
+const DEFAULT_SETTINGS = {
+  displayName: "",
+  enterToSend: true,
+  autoplayVoice: false,
+  notifications: true,
+  derpMapUrl: "",
+};
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettingsLocal(s) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch { /* ignore quota */ }
+}
+
+function effectiveDerpMapUrl() {
+  const custom = (settings.derpMapUrl || "").trim();
+  return custom || DERP_MAP_URL;
+}
 
 const $ = (id) => document.getElementById(id);
 
 let P = { legacy: 1, control: 100, text: 101, file: 102, voice: 103 };
+let settings = loadSettings();
+let profileVersion = 0;
 let listener = null;   // { addr, privateKeyJSON, close }
 let ourAddr = "";      // our listener address
 let peerAddr = "";     // active peer address
@@ -234,7 +265,7 @@ $("otp-retry").onclick = async () => {
   }
 };
 
-// Sidebar shortcuts back into auth / verify
+// Sidebar shortcuts back into auth / verify / settings
 $("open-signin-btn").onclick = () => {
   closeDrawer();
   openOnboarding("auth");
@@ -243,6 +274,135 @@ $("open-signin-btn").onclick = () => {
 $("open-verify-btn").onclick = () => {
   closeDrawer();
   openOnboarding("otp");
+};
+
+// ---- settings modal -------------------------------------------------------
+const SETTINGS_TITLES = {
+  general: "General",
+  account: "Account & Security",
+  network: "Network",
+  data: "Data & About",
+};
+
+function showSettingsTab(tab) {
+  document.querySelectorAll(".snav-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
+  });
+  for (const key of Object.keys(SETTINGS_TITLES)) {
+    const panel = $(`spanel-${key}`);
+    if (panel) panel.hidden = key !== tab;
+  }
+  $("settings-title").textContent = SETTINGS_TITLES[tab] || "Settings";
+}
+
+function populateSettingsUI() {
+  $("set-display-name").value = settings.displayName || "";
+  $("set-enter-send").checked = settings.enterToSend !== false;
+  $("set-autoplay-voice").checked = Boolean(settings.autoplayVoice);
+  $("set-notifications").checked = settings.notifications !== false;
+  $("set-derp-url").value = settings.derpMapUrl || "";
+
+  const signedIn = Boolean(profileClient.token);
+  $("set-account-name").textContent = signedIn ? profileClient.handle : "Guest session";
+  $("set-account-desc").textContent = signedIn
+    ? "Signed in · client-side AES-256-GCM encryption active."
+    : "Sign in to sync encrypted settings across devices.";
+  $("set-signin-btn").textContent = signedIn ? "Switch" : "Sign in";
+  $("set-sync-btn").disabled = !signedIn;
+  $("set-signout-row").hidden = !signedIn;
+}
+
+function readSettingsUI() {
+  settings = {
+    displayName: $("set-display-name").value.trim(),
+    enterToSend: $("set-enter-send").checked,
+    autoplayVoice: $("set-autoplay-voice").checked,
+    notifications: $("set-notifications").checked,
+    derpMapUrl: $("set-derp-url").value.trim(),
+  };
+  saveSettingsLocal(settings);
+  $("msg").placeholder = settings.enterToSend
+    ? "Message — Enter to send, Shift+Enter for newline"
+    : "Message — Shift+Enter or Ctrl+Enter to send";
+  $("set-saved-hint").textContent = "Saved locally";
+}
+
+function openSettingsModal(tab = "general") {
+  closeDrawer();
+  populateSettingsUI();
+  showSettingsTab(tab);
+  $("settings-modal").classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+  readSettingsUI();
+  $("settings-modal").classList.add("hidden");
+}
+
+$("open-settings-btn").onclick = () => openSettingsModal("general");
+$("settings-close").onclick = closeSettingsModal;
+$("settings-save").onclick = () => {
+  closeSettingsModal();
+  toast("Settings saved", "ok");
+};
+$("settings-modal").addEventListener("click", (e) => {
+  if (e.target === $("settings-modal")) closeSettingsModal();
+});
+document.querySelectorAll(".snav-btn").forEach((b) => {
+  b.onclick = () => showSettingsTab(b.dataset.tab);
+});
+
+$("set-signin-btn").onclick = () => {
+  $("settings-modal").classList.add("hidden");
+  openOnboarding("auth");
+  setAuthMode("signin");
+};
+$("set-verify-btn").onclick = () => {
+  $("settings-modal").classList.add("hidden");
+  openOnboarding("otp");
+};
+$("set-signout-btn").onclick = () => {
+  profileClient.logout();
+  profileVersion = 0;
+  updateIdentityUI("");
+  populateSettingsUI();
+  toast("Signed out");
+};
+$("set-sync-btn").onclick = async () => {
+  readSettingsUI();
+  const btn = $("set-sync-btn");
+  btn.disabled = true;
+  btn.textContent = "Syncing…";
+  try {
+    const existing = await profileClient.getProfile();
+    profileVersion = existing ? existing.version : 0;
+    const saved = await profileClient.saveProfile(
+      { displayName: settings.displayName, settings },
+      profileVersion,
+    );
+    profileVersion = saved.version;
+    $("set-saved-hint").textContent = `Synced v${saved.version}`;
+    toast(`Profile synced (v${saved.version})`, "ok");
+  } catch (err) {
+    toast(`Sync failed: ${err.message}`, "err");
+  } finally {
+    btn.disabled = !profileClient.token;
+    btn.textContent = "Sync now";
+  }
+};
+$("set-clear-chat").onclick = () => {
+  $("timeline").innerHTML = "";
+  toast("Message history cleared");
+};
+$("set-reset-key").onclick = () => {
+  localStorage.removeItem(KEY_STORAGE);
+  toast("Device key reset — applies on next room", "ok");
+};
+$("set-reset-all").onclick = () => {
+  settings = { ...DEFAULT_SETTINGS };
+  saveSettingsLocal(settings);
+  populateSettingsUI();
+  toast("Settings reset to defaults", "ok");
 };
 
 // ---- mobile drawer --------------------------------------------------------
@@ -314,7 +474,7 @@ async function startListener() {
   const privateKey = localStorage.getItem(KEY_STORAGE) || "";
   try {
     listener = await tgListen({
-      derpMapURL: DERP_MAP_URL,
+      derpMapURL: effectiveDerpMapUrl(),
       privateKey,
       onConnection: handleConnection,
     });
@@ -415,7 +575,7 @@ async function readAll(conn) {
 }
 
 async function sendEnvelope(addr, wire, port) {
-  const conn = await tgDial({ addr, derpMapURL: DERP_MAP_URL, port });
+  const conn = await tgDial({ addr, derpMapURL: effectiveDerpMapUrl(), port });
   let off = 0;
   const CHUNK = 64 * 1024;
   while (off < wire.length) {
@@ -431,7 +591,12 @@ async function sendEnvelope(addr, wire, port) {
 // ---- sending --------------------------------------------------------------
 $("send").onclick = sendText;
 $("msg").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); }
+  if (settings.enterToSend) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); }
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+    e.preventDefault();
+    sendText();
+  }
 });
 
 async function sendText() {
@@ -535,7 +700,7 @@ function addMessage(kind, data, mine) {
   } else if (kind === "voice") {
     const audio = document.createElement("audio");
     audio.controls = true; audio.src = URL.createObjectURL(data.blob);
-    if (!mine) audio.autoplay = true;
+    if (!mine && settings.autoplayVoice) audio.autoplay = true;
     el.append(audio);
   }
   el.append(meta);

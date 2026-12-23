@@ -6,10 +6,14 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Optional local display name.
+    pub display_name: String,
     /// Show desktop notifications when the window is unfocused.
     pub notifications: bool,
     /// Auto-play received voice notes.
     pub autoplay_voice: bool,
+    /// Press Enter to send messages (Shift+Enter for newline).
+    pub enter_to_send: bool,
     /// Where received files are saved.
     pub downloads_dir: PathBuf,
     /// Custom DERP map URL; empty means the built-in default.
@@ -21,8 +25,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            display_name: String::new(),
             notifications: true,
             autoplay_voice: false,
+            enter_to_send: true,
             downloads_dir: default_downloads(),
             derp_map_url: String::new(),
             persist_identity: false,

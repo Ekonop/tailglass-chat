@@ -589,10 +589,23 @@ impl ChatApp {
         let mut changed = false;
         let mut close = false;
         let before = self.settings.clone();
-        modal(ctx, Id::new("settings"), &mut open, 460.0, |ui| {
+        modal(ctx, Id::new("settings"), &mut open, 480.0, |ui| {
             ui.heading("Settings");
-            ui.space(8.0);
+            ui.space(10.0);
 
+            ui.styled_text(
+                "General",
+                TextStyle::new(12.5).weight(Weight::Semibold),
+                Color::WHITE,
+            );
+            ui.space(4.0);
+            ui.caption("Display name");
+            ui.text_edit(&mut self.settings.display_name, "Optional local label");
+            ui.space(6.0);
+            ui.toggle(
+                &mut self.settings.enter_to_send,
+                "Press Enter to send (Shift+Enter for newline)",
+            );
             ui.toggle(
                 &mut self.settings.notifications,
                 "Desktop notifications when unfocused",
@@ -601,22 +614,35 @@ impl ChatApp {
                 &mut self.settings.autoplay_voice,
                 "Auto-play received voice notes",
             );
+            ui.space(12.0);
+
+            ui.styled_text(
+                "Identity & Storage",
+                TextStyle::new(12.5).weight(Weight::Semibold),
+                Color::WHITE,
+            );
+            ui.space(4.0);
             ui.toggle(
                 &mut self.settings.persist_identity,
-                "Persist identity across launches",
+                "Persist identity key across launches",
             );
-            ui.space(10.0);
-
+            ui.space(6.0);
             ui.caption("Downloads folder");
             let mut dl = self.settings.downloads_dir.display().to_string();
             if ui.text_edit(&mut dl, "~/Downloads").changed() {
                 self.settings.downloads_dir = std::path::PathBuf::from(dl);
             }
-            ui.space(10.0);
+            ui.space(12.0);
 
+            ui.styled_text(
+                "Network",
+                TextStyle::new(12.5).weight(Weight::Semibold),
+                Color::WHITE,
+            );
+            ui.space(4.0);
             ui.caption("Custom DERP map URL (blank = default public relays)");
             ui.text_edit(&mut self.settings.derp_map_url, "https://…/derpmap.json");
-            ui.caption("Changing the DERP map takes effect on next launch.");
+            ui.caption("Changing the DERP map or identity mode applies on next launch.");
             ui.space(14.0);
 
             ui.horizontal(|ui| {
@@ -624,12 +650,16 @@ impl ChatApp {
                     changed = true;
                     close = true;
                 }
+                if ui.button("Reset defaults").clicked() {
+                    self.settings = Settings::default();
+                    changed = true;
+                }
                 if ui.button("Close").clicked() {
                     close = true;
                 }
             });
             ui.space(6.0);
-            ui.caption("Settings are stored at ~/.config/tailglass-chat/settings.json (0600).");
+            ui.caption("Stored at ~/.config/tailglass-chat/settings.json (0600).");
         });
         if changed {
             self.settings.save();
