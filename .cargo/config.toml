@@ -1,17 +1,10 @@
 # Build-time hints for local development on Linux x86_64.
 #
-# NOTE: CI does NOT have mold or sccache installed, so we do not force them
-# here (a committed `rustc-wrapper`/`linker` that isn't installed breaks CI).
-# Instead, set them via your shell environment:
-#
-#   export RUSTC_WRAPPER=sccache        # see ~/.zshenv
-#   # and for mold, add the target block below to a *local* override:
-#
-# [target.x86_64-unknown-linux-gnu]
-# linker = "clang"
-# rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-#
-# Locally you can opt in without editing this file:
-#   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
-#   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
-#   cargo build
+# mold is installed in CI too (see .github/workflows/ci.yml), so the linker
+# override below is safe to commit. sccache is intentionally NOT configured
+# here: it is enabled locally via RUSTC_WRAPPER=sccache in ~/.zshenv, and CI
+# does not have sccache installed.
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
