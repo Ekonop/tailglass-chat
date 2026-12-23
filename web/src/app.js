@@ -100,6 +100,18 @@ function closeOnboarding() {
   setTimeout(() => ob.classList.add("hidden"), 260);
 }
 
+function friendlyError(codeOrMsg) {
+  const s = String(codeOrMsg || "");
+  if (s.includes("invalid_credentials")) return "That handle and password don't match.";
+  if (s.includes("handle_taken")) return "That handle is taken — try another.";
+  if (s.includes("invalid_handle")) return "Handle must be 3–32 chars (lowercase letters, numbers, . _ -).";
+  if (s.includes("rate_limited")) return "Too many attempts. Please wait a moment and try again.";
+  if (s.includes("unauthorized")) return "Your session expired. Please sign in again.";
+  if (s.includes("conflict")) return "Your profile was updated elsewhere. Refresh and try again.";
+  if (s.includes("not_configured")) return "This feature isn't configured on the server yet.";
+  return s || "Something went wrong. Please try again.";
+}
+
 function setAuthMode(mode) {
   authMode = mode;
   const isSignIn = mode === "signin";
@@ -110,6 +122,8 @@ function setAuthMode(mode) {
   $("auth-heading").textContent = isSignIn ? "Sign in" : "Create account";
   $("auth-submit").textContent = isSignIn ? "Sign in" : "Create encrypted profile";
   $("auth-password").autocomplete = isSignIn ? "current-password" : "new-password";
+  $("auth-confirm-field").hidden = isSignIn;
+  $("auth-norecovery-row").hidden = isSignIn;
   $("auth-error").hidden = true;
 }
 
@@ -163,6 +177,15 @@ $("auth-form").addEventListener("submit", async (e) => {
 
   try {
     if (authMode === "signup") {
+      const confirm = $("auth-confirm").value;
+      if (password !== confirm) {
+        showAuthError("Passwords do not match.");
+        return;
+      }
+      if (!$("auth-norecovery").checked) {
+        showAuthError("Please acknowledge that there is no password recovery.");
+        return;
+      }
       // Public identity placeholder until the peer keypair is attached.
       const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
       const reg = await profileClient.register(handle, password, pubkey);
@@ -178,7 +201,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       closeOnboarding();
     }
   } catch (err) {
-    showAuthError(String(err.message || err));
+    showAuthError(friendlyError(err.message || err));
   } finally {
     submitBtn.disabled = false;
     submitBtn.textContent = prevLabel;
@@ -251,17 +274,30 @@ async function renderQrInto(container, text, size = 220) {
 }
 
 $("otp-start").onclick = async () => {
+  const btn = $("otp-start");
+  const errEl = $("otp-idle-error");
+  errEl.hidden = true;
+  btn.disabled = true;
   try {
     await otpFlow.start();
   } catch (e) {
-    setOtpStatus(String(e.message || e), "err");
+    const msg = friendlyError(e.message || e);
+    errEl.textContent = msg;
+    errEl.hidden = false;
+    setOtpStatus(msg, "err");
+  } finally {
+    btn.disabled = false;
   }
 };
 $("otp-retry").onclick = async () => {
+  const btn = $("otp-retry");
+  btn.disabled = true;
   try {
     await otpFlow.start();
   } catch (e) {
-    setOtpStatus(String(e.message || e), "err");
+    setOtpStatus(friendlyError(e.message || e), "err");
+  } finally {
+    btn.disabled = false;
   }
 };
 
@@ -448,7 +484,16 @@ $("qr-modal").addEventListener("click", (e) => {
   if (e.target === $("qr-modal")) $("qr-modal").classList.add("hidden");
 });
 
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("settings-modal").classList.contains("hidden")) closeSettingsModal();
+  if (!$("qr-modal").classList.contains("hidden")) $("qr-modal").classList.add("hidden");
+  closeDrawer();
+});
+
 // ---- boot -----------------------------------------------------------------
+const hasSaltCache = Object.keys(localStorage).some((k) => k.startsWith(SALT_CACHE_PREFIX));
+setAuthMode(hasSaltCache ? "signin" : "signup");
 const hasInviteHash = Boolean(inviteFromHash());
 if (localStorage.getItem(ONBOARDED_KEY) === "1" || hasInviteHash) {
   $("onboarding").classList.add("hidden");
@@ -602,11 +647,14 @@ $("msg").addEventListener("keydown", (e) => {
 async function sendText() {
   const text = $("msg").value;
   if (!text.trim() || !peerAddr) return;
+  $("msg").value = "";
+  const handle = addMessage("text", { text }, true, "sending");
   try {
     await sendEnvelope(peerAddr, packText(text), P.text);
-    addMessage("text", { text }, true);
-    $("msg").value = "";
-  } catch (e) { system("Send failed: " + e.message); }
+    handle.setStatus("sent");
+  } catch (e) {
+    handle.setStatus("failed", e.message);
+  }
 }
 
 $("file").onclick = () => {
@@ -669,13 +717,27 @@ function packVoice(mime, duration, data) {
 }
 
 // ---- rendering (XSS-safe) -------------------------------------------------
-function addMessage(kind, data, mine) {
+function addMessage(kind, data, mine, initialStatus = "sent") {
   $("empty")?.remove();
   const el = document.createElement("div");
   el.className = "msg " + (mine ? "mine" : "theirs");
   const meta = document.createElement("div");
   meta.className = "meta";
-  meta.textContent = `${mine ? "You" : "Peer"} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  const timeStr = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const setStatus = (status, errMsg = "") => {
+    el.classList.toggle("sending", status === "sending");
+    el.classList.toggle("failed", status === "failed");
+    if (!mine) {
+      meta.textContent = `Peer · ${timeStr()}`;
+    } else if (status === "sending") {
+      meta.textContent = "You · Sending…";
+    } else if (status === "failed") {
+      meta.textContent = errMsg ? `You · Not sent (${errMsg})` : "You · Not sent";
+    } else {
+      meta.textContent = `You · ${timeStr()} · sent`;
+    }
+  };
+  setStatus(initialStatus);
 
   if (kind === "text") {
     el.textContent = data.text;
@@ -706,6 +768,7 @@ function addMessage(kind, data, mine) {
   el.append(meta);
   $("timeline").append(el);
   el.scrollIntoView({ block: "end" });
+  return { el, setStatus };
 }
 
 function system(text) {
@@ -756,6 +819,9 @@ function inviteFromHash() {
 async function connectFromInvite() {
   const addr = inviteFromHash();
   if (!addr) return;
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch { /* ignore */ }
   await joinAddress(addr);
 }
 window.addEventListener("hashchange", connectFromInvite);

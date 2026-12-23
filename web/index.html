@@ -24,7 +24,7 @@
           </svg>
         </div>
         <h1 class="ob-title">Tailglass Chat</h1>
-        <p class="ob-sub">Private, peer-to-peer messaging with zero central message history.</p>
+        <p class="ob-sub">Private, peer-to-peer messaging. No account required — messages never touch our servers.</p>
 
         <ul class="ob-features">
           <li>
@@ -33,17 +33,17 @@
           </li>
           <li>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="5" cy="10" r="2.2"/><circle cx="15" cy="5" r="2.2"/><circle cx="15" cy="15" r="2.2"/><path d="M7 9l6-3M7 11l6 3"/></svg>
-            <span>Direct peer-to-peer · compatible with Tailcatchat</span>
+            <span>Peer-to-peer · compatible with Tailcatchat</span>
           </li>
           <li>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="2.5" y="4" width="10" height="8" rx="1.5"/><path d="M5 15h5"/><rect x="14" y="6.5" width="3.5" height="9" rx="1"/></svg>
-            <span>Web, Linux, macOS, Windows &amp; mobile</span>
+            <span>Web &amp; Linux desktop (mobile web supported)</span>
           </li>
         </ul>
 
         <div class="ob-actions">
-          <button class="btn primary wide" id="ob-to-auth">Get started</button>
-          <button class="btn quiet wide" id="ob-guest">Continue as guest</button>
+          <button class="btn primary wide" id="ob-guest">Continue as guest</button>
+          <button class="btn wide" id="ob-to-auth">Sign in or create account</button>
         </div>
       </section>
 
@@ -55,7 +55,7 @@
         </button>
 
         <h2 class="ob-heading" id="auth-heading">Sign in</h2>
-        <p class="ob-sub small">Your password derives your encryption key locally. The server only stores ciphertext.</p>
+        <p class="ob-sub small">We store your handle and an encrypted profile we cannot read. Your password and messages never touch our servers.</p>
 
         <div class="segmented" role="tablist" aria-label="Authentication mode">
           <button class="seg-btn active" role="tab" aria-selected="true" id="tab-signin" data-mode="signin">Sign in</button>
@@ -66,10 +66,19 @@
           <label class="field">
             <span>Handle</span>
             <input class="input" id="auth-handle" name="handle" autocomplete="username" placeholder="e.g. alice" required />
+            <span class="field-hint" id="auth-handle-hint">3–32 chars: lowercase letters, numbers, . _ -</span>
           </label>
           <label class="field">
             <span>Password</span>
             <input class="input" id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required />
+          </label>
+          <label class="field" id="auth-confirm-field" hidden>
+            <span>Confirm password</span>
+            <input class="input" id="auth-confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Re-enter password" />
+          </label>
+          <label class="check-row" id="auth-norecovery-row" hidden>
+            <input type="checkbox" id="auth-norecovery" />
+            <span>I understand there is no password recovery. If I forget this password, this handle and encrypted profile cannot be recovered.</span>
           </label>
 
           <div class="form-error" id="auth-error" role="alert" hidden></div>
@@ -95,11 +104,12 @@
         </button>
 
         <h2 class="ob-heading">Verify with WhatsApp</h2>
-        <p class="ob-sub small">Zero-cost verification. Send the pre-filled code from your WhatsApp account.</p>
+        <p class="ob-sub small">Send the pre-filled message in WhatsApp, then return here to continue.</p>
 
         <div id="otp-idle" class="otp-pane">
           <button class="btn primary wide" id="otp-start">Continue with WhatsApp</button>
-          <p class="ob-note">Proves WhatsApp account control. Suitable for signups and spam prevention.</p>
+          <div class="form-error" id="otp-idle-error" role="alert" hidden></div>
+          <p class="ob-note">Verifies WhatsApp account control.</p>
         </div>
 
         <div id="otp-active" class="otp-pane" hidden>
@@ -210,7 +220,7 @@
         </div>
       </header>
 
-      <div class="timeline" id="timeline">
+      <div class="timeline" id="timeline" role="log" aria-live="polite" aria-label="Chat messages">
         <div class="empty" id="empty">
           <div class="empty-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>

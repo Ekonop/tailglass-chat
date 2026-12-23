@@ -157,6 +157,9 @@ let sharedMemory: MemoryStore | null = null;
 export function storeFromEnv(env: Record<string, string | undefined> = process.env): VerifyStore {
   const url = env.DATABASE_URL;
   if (url && url.length > 0) return new NeonStore(url);
+  if (env.VERCEL_ENV === "production") {
+    throw new Error("DATABASE_URL is required in production (serverless functions do not share memory)");
+  }
   if (!sharedMemory) sharedMemory = new MemoryStore();
   return sharedMemory;
 }

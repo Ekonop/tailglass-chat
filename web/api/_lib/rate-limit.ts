@@ -141,6 +141,9 @@ let sharedLimiter: MemoryRateLimiter | null = null;
 export function rateLimiterFromEnv(env: Record<string, string | undefined> = process.env): RateLimiter {
   const url = env.DATABASE_URL;
   if (url && url.length > 0) return new NeonRateLimiter(url);
+  if (env.VERCEL_ENV === "production") {
+    throw new Error("DATABASE_URL is required in production (serverless functions do not share memory)");
+  }
   if (!sharedLimiter) sharedLimiter = new MemoryRateLimiter();
   return sharedLimiter;
 }

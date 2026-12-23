@@ -213,6 +213,9 @@ let sharedProfileMemory: MemoryProfileStore | null = null;
 export function profileStoreFromEnv(env: Record<string, string | undefined> = process.env): ProfileStore {
   const url = env.DATABASE_URL;
   if (url && url.length > 0) return new NeonProfileStore(url);
+  if (env.VERCEL_ENV === "production") {
+    throw new Error("DATABASE_URL is required in production (serverless functions do not share memory)");
+  }
   if (!sharedProfileMemory) sharedProfileMemory = new MemoryProfileStore();
   return sharedProfileMemory;
 }
