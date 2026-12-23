@@ -1,10 +1,8 @@
-//! Microphone capture (push-to-talk) and voice playback on Linux via `cpal`
-//! (PipeWire/PulseAudio/ALSA backend).
+//! Microphone capture (voice notes) and PCM playback via `cpal`.
 //!
-//! Capture records mono 48 kHz `i16` into a shared buffer while active.
-//! Playback streams mono 48 kHz `i16` from an in-memory buffer with simple
-//! pause/resume/seek. All of this is optional: when no audio device is
-//! available, the UI degrades gracefully.
+//! Capture records mono `i16`, resampled to 48 kHz for [`chat_core::voice`]
+//! encoding. Playback streams mono 48 kHz `i16` from an in-memory buffer.
+//! Everything degrades gracefully when no audio device is available.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +18,7 @@ struct CaptureBuf {
 /// A microphone recorder. `start`/`stop` are idempotent.
 pub struct Recorder {
     buf: Arc<CaptureBuf>,
-    stream: Option<cpal::Stream>,
+    _stream: Option<cpal::Stream>,
     sample_rate: u32,
 }
 
@@ -43,19 +41,19 @@ impl Recorder {
 
         let stream = match supported.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
-                config.clone(),
+                config,
                 move |data: &[f32], _| push_f32(&cb_buf, data, channels),
                 err_fn,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
-                config.clone(),
+                config,
                 move |data: &[i16], _| push_i16(&cb_buf, data, channels),
                 err_fn,
                 None,
             ),
             cpal::SampleFormat::U16 => device.build_input_stream(
-                config.clone(),
+                config,
                 move |data: &[u16], _| push_u16(&cb_buf, data, channels),
                 err_fn,
                 None,
@@ -67,14 +65,9 @@ impl Recorder {
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
             buf,
-            stream: Some(stream),
+            _stream: Some(stream),
             sample_rate,
         })
-    }
-
-    /// The device sample rate (resampled to 48 kHz on encode).
-    pub fn sample_rate(&self) -> u32 {
-        self.sample_rate
     }
 
     /// Begins capturing. Clears any previous samples.
@@ -92,16 +85,6 @@ impl Recorder {
         } else {
             resample(&raw, self.sample_rate, 48_000)
         }
-    }
-
-    /// Whether capture is active.
-    pub fn is_recording(&self) -> bool {
-        self.buf.recording.load(Ordering::SeqCst)
-    }
-
-    /// Drops the stream.
-    pub fn close(&mut self) {
-        self.stream.take();
     }
 }
 
@@ -164,11 +147,10 @@ struct PlayBuf {
     playing: AtomicBool,
 }
 
-/// A simple in-memory PCM player.
+/// A simple in-memory PCM player. Calling `play` after finish restarts.
 pub struct Player {
     buf: Arc<PlayBuf>,
-    stream: Option<cpal::Stream>,
-    total: u64,
+    _stream: Option<cpal::Stream>,
 }
 
 impl Player {
@@ -181,7 +163,6 @@ impl Player {
             sample_rate: 48_000,
             buffer_size: cpal::BufferSize::Default,
         };
-        let total = pcm.len() as u64;
         let buf = Arc::new(PlayBuf {
             samples: Mutex::new(pcm),
             pos: AtomicU64::new(0),
@@ -191,7 +172,7 @@ impl Player {
         let err_fn = |e| tracing::warn!("audio output error: {e}");
         let stream = device
             .build_output_stream(
-                config.clone(),
+                config,
                 move |data: &mut [i16], _| {
                     if !cb.playing.load(Ordering::Relaxed) {
                         for s in data.iter_mut() {
@@ -219,40 +200,15 @@ impl Player {
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
             buf,
-            stream: Some(stream),
-            total,
+            _stream: Some(stream),
         })
     }
 
     pub fn play(&self) {
         self.buf.playing.store(true, Ordering::SeqCst);
     }
-    pub fn pause(&self) {
-        self.buf.playing.store(false, Ordering::SeqCst);
-    }
-    pub fn toggle(&self) {
-        if self.is_playing() {
-            self.pause();
-        } else {
-            self.play();
-        }
-    }
+
     pub fn is_playing(&self) -> bool {
         self.buf.playing.load(Ordering::SeqCst)
-    }
-    /// Progress in seconds.
-    pub fn position(&self) -> f32 {
-        self.buf.pos.load(Ordering::Relaxed) as f32 / 48_000.0
-    }
-    pub fn duration(&self) -> f32 {
-        self.total as f32 / 48_000.0
-    }
-    /// Seeks to `seconds`.
-    pub fn seek(&self, seconds: f32) {
-        let pos = ((seconds * 48_000.0) as u64).min(self.total);
-        self.buf.pos.store(pos, Ordering::SeqCst);
-    }
-    pub fn close(&mut self) {
-        self.stream.take();
     }
 }

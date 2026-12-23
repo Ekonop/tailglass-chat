@@ -1,13 +1,12 @@
 # Deployment & optional encrypted profiles
 
-Two independent concerns:
+See [messaging, privacy, and scale](privacy-and-scale.md) for the proposed
+account, presence, and delivery services and their capacity assumptions.
 
-1. **Hosting the web client** — static files on Vercel. No backend, no secrets.
-2. **Optional encrypted profiles (opt-in)** — a small serverless API + Neon
-   Postgres for cross-device identity, contacts, and settings *without* ever
-   storing plaintext or message content.
-
-The chat itself works fully without #2. Profiles are an additive convenience.
+The web client bundles static assets on Vercel. The account API uses Vercel
+functions and Neon Postgres. For builds with mandatory sign-in, deploy the
+account API alongside the client. The encrypted profile and WhatsApp check
+are optional account features. Chat content travels over Tailcat.
 
 ---
 
@@ -15,7 +14,48 @@ The chat itself works fully without #2. Profiles are an additive convenience.
 
 The browser build produces a self-contained `web/dist/`: `index.html`, a hashed
 JS bundle, the gzipped wasm, `derpmap.json`, and the icon. It talks to Tailcat
-DERP relays directly over WebSocket — Vercel only serves bytes.
+DERP relays directly over WebSocket. Vercel serves the client and handles
+account API requests.
+
+### Desktop sign-in release check
+
+Run the Vercel CLI from the repository root when the linked project's root
+directory is set to `web`. Deploy the preview with its own environment
+configuration. A test desktop build can point at the preview by setting
+`TAILGLASS_AUTH_ORIGIN=https://<preview-host>` at build time. Leave that
+variable unset for the standard build.
+
+Check that an unauthenticated `GET /api/session` returns 401. In the browser,
+sign in and verify that the callback at `127.0.0.1` opens the desktop window.
+The sign-in page sends an origin-only referrer so browsers retain its origin
+on the loopback form. The app checks that origin, the one-time random state,
+and the hosted session before opening chat.
+
+Stage the production environment with `vercel deploy --prod --skip-domain`.
+Verify the candidate, then use `vercel promote` and repeat the desktop
+sign-in check against the production domain before replacing the installed
+desktop binary.
+
+### Firebase sign-in providers
+
+Tailglass uses the `tailglass-chat-auth` Firebase project for Google sign-in.
+The Vercel site proxies `/__/auth/*` to Firebase Hosting so the redirect
+helper shares the sign-in page origin. Set the public web SDK variables from
+`web/.env.example` at build time and set `FIREBASE_PROJECT_ID` on the server.
+Apply `web/api/migrations/001-firebase-auth.sql` before enabling the provider.
+Authorize the deployed site and its `/__/auth/handler` callback in Firebase.
+
+`/api/oauth` verifies the Firebase ID token and maps its UID to a Tailglass
+account. The first sign-in asks the user to choose a username. Existing
+password accounts continue through the password form. OAuth accounts keep
+settings on the current device because this sign-in flow has no
+password-derived profile encryption key.
+
+GitHub requires an OAuth app registered with the callback
+`https://tailglass-chat.vercel.app/__/auth/handler`. Enter its client ID and
+secret in the Firebase GitHub provider settings. Set
+`VITE_FIREBASE_GITHUB_ENABLED=true` after verifying the provider on the
+authorized domain. Keep the GitHub client secret in Firebase.
 
 ### One-time
 
@@ -98,8 +138,9 @@ new device — without the server ever being able to read them.
 
 ### Threat model / principles
 
-- The server stores **ciphertext only**. It never sees the room `tc…` address,
-  message content, or plaintext profile.
+- Profile blobs are ciphertext. The server also stores account and contact
+  metadata. It does not store chat content, transport addresses, or plaintext
+  profile blobs.
 - Authentication proves *who you are to the server*, not decrypts your data.
   Encryption keys are derived **client-side** from the user's password.
 - Neon row-level security + per-user keys so even a DB dump reveals nothing usable.
@@ -231,12 +272,43 @@ vercel --prod
 
 ### What this deliberately does NOT do
 
-- No plaintext profile, contacts, or messages on the server.
+- No plaintext profile blobs or chat messages on the server.
 - No password recovery that lets the operator decrypt data (losing the password
   loses the profile key — that is the point).
 - No central message history. Tailcat is still peer-to-peer; profiles are just
   an encrypted side-channel for identity and settings.
 
+
+---
+
+## Username discovery and direct contacts
+
+Apply `web/api/schema.sql` to the same Postgres database used by the profile
+API. The script is repeatable and adds discoverability and direct contacts to
+existing accounts. Both `DATABASE_URL` and `JWT_SECRET` are required. Existing
+accounts start with discovery off and can turn it on explicitly.
+
+All operations use `Authorization: Bearer <account token>` and return
+`Cache-Control: no-store`.
+
+| Method | Request | Result |
+| --- | --- | --- |
+| `PATCH /api/contacts` | `{ "discoverable": true }` or `false` | Updates username visibility. |
+| `GET /api/contacts?username=%40example` | Exact username, with optional `@` | Returns `{ id, username }` for a discoverable account. |
+| `POST /api/contacts` | `{ "action": "request", "peerId": "…" }` | Creates or retrieves the request for the pair. |
+| `POST /api/contacts` | `{ "action": "accept", "contactId": "…" }` or `decline` | Lets the recipient decide the request. |
+| `GET /api/contacts` | Optional `after` from the previous `nextCursor` | Returns `{ discoverable, contacts, nextCursor }`. |
+
+A contact contains its stable `id`, the other account's `{ id, username }`,
+`state`, and `updatedAt`. Use the contact ID for the local conversation once
+the state is `accepted`. A declined request is hidden from both lists and
+cannot be reopened in this API. Losing discoverability hides the account from
+username lookup while retaining its existing contacts. Clients should honor
+`Retry-After` on `429` responses.
+
+The backend stores the pair of account IDs, request state, and change time.
+Device-level routing, group membership, and message delivery have separate
+contracts.
 
 ---
 

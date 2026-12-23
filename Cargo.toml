@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/chat-core", "crates/chat-ui", "crates/chat-ui-eframe", "crates/egui-glass", "crates/web-tc"]
+members = ["crates/chat-auth", "crates/chat-core", "crates/chat-ui-eframe", "crates/web-tc"]
 # The vendored browser engine and its boringtun fork are built as path deps,
 # not workspace members (they carry their own [profile] tables).
 exclude = ["third_party/tailcat-web", "third_party/boringtun", "web"]

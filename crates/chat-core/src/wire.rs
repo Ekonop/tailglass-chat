@@ -71,6 +71,8 @@ pub enum Meta {
     Voice { mime: String, duration: u32 },
     /// Port 100: handshake carrying the sender's listener address.
     Hello { reply_to: String },
+    /// Port 100: typing indicator (`typing: true/false`), ephemeral.
+    Typing { typing: bool },
     /// Port 100: WebRTC offer (Phase 2).
     RtcOffer { mode: String, description: Value },
     /// Port 100: WebRTC answer (Phase 2).
@@ -87,6 +89,7 @@ impl Meta {
             Meta::File { .. } => FILE_PORT,
             Meta::Voice { .. } => VOICE_PORT,
             Meta::Hello { .. }
+            | Meta::Typing { .. }
             | Meta::RtcOffer { .. }
             | Meta::RtcAnswer { .. }
             | Meta::RtcHangup => CONTROL_PORT,
@@ -100,6 +103,7 @@ impl Meta {
             Meta::File { .. } => "file",
             Meta::Voice { .. } => "voice",
             Meta::Hello { .. } => "hello",
+            Meta::Typing { .. } => "typing",
             Meta::RtcOffer { .. } => "rtc-offer",
             Meta::RtcAnswer { .. } => "rtc-answer",
             Meta::RtcHangup => "rtc-hangup",
@@ -154,6 +158,9 @@ pub fn encode(meta: &Meta, payload: &[u8]) -> Vec<u8> {
             r#"{{"type":"hello","replyTo":{},"v":{VERSION}}}"#,
             json_string(reply_to)
         ),
+        Meta::Typing { typing } => {
+            format!(r#"{{"type":"typing","typing":{typing},"v":{VERSION}}}"#,)
+        }
         Meta::RtcOffer { mode, description } => format!(
             r#"{{"type":"rtc-offer","mode":{},"description":{},"v":{VERSION}}}"#,
             json_string(mode),
@@ -244,6 +251,12 @@ fn meta_from_value(v: &Value, limits: &Limits) -> Result<Meta, WireError> {
         "hello" => Meta::Hello {
             reply_to: str_field(v, "replyTo")?.to_owned(),
         },
+        "typing" => Meta::Typing {
+            typing: v
+                .get("typing")
+                .and_then(Value::as_bool)
+                .ok_or(WireError::MissingField("typing", "bool"))?,
+        },
         "rtc-offer" => Meta::RtcOffer {
             mode: str_field(v, "mode")?.to_owned(),
             description: v.get("description").cloned().unwrap_or(Value::Null),
@@ -330,6 +343,17 @@ mod tests {
     }
 
     #[test]
+    fn typing_matches_reference_bytes() {
+        let wire = encode(&Meta::Typing { typing: true }, b"");
+        let json = br#"{"type":"typing","typing":true,"v":1}"#;
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"TCH1");
+        expected.extend_from_slice(&(json.len() as u32).to_be_bytes());
+        expected.extend_from_slice(json);
+        assert_eq!(wire, expected);
+    }
+
+    #[test]
     fn round_trips_every_port() {
         let cases: Vec<(Meta, Vec<u8>)> = vec![
             (Meta::Text, b"hi there".to_vec()),
@@ -367,6 +391,8 @@ mod tests {
                 vec![],
             ),
             (Meta::RtcHangup, vec![]),
+            (Meta::Typing { typing: true }, vec![]),
+            (Meta::Typing { typing: false }, vec![]),
         ];
         for (meta, payload) in cases {
             let wire = encode(&meta, &payload);

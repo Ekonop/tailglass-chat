@@ -46,9 +46,7 @@ pub fn load_or_create_key(dir: &Path, persist: bool) -> anyhow::Result<Option<Pr
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             generate_and_write_key(dir).map(Some)
         }
-        Err(err) => {
-            Err(err).with_context(|| format!("reading identity key at {}", path.display()))
-        }
+        Err(err) => Err(err).with_context(|| format!("reading identity key at {}", path.display())),
     }
 }
 

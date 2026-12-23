@@ -61,14 +61,23 @@ enum Command {
     SendText(String),
     SendFile(PathBuf),
     SendVoice(VoiceItem),
+    SendTyping(bool),
     SendDone {
         id: u64,
         addr: String,
         label: &'static str,
         result: Result<(), String>,
     },
-    SaveFile { id: u64 },
+    SaveFile {
+        id: u64,
+    },
+    Retry(u64),
+    LeaveRoom,
+    NewRoom,
+    AcceptPeer,
+    DeclinePeer,
     SetFocused(bool),
+    TypingExpired,
     Shutdown,
 }
 
@@ -78,10 +87,14 @@ struct CoreState {
     listening: bool,
     peer: Option<Peer>,
     peer_addr: Option<String>,
+    /// A peer switch awaiting user confirmation (None = no pending request).
+    pending_peer_addr: Option<String>,
     items: Vec<ChatItem>,
     banner: Option<String>,
     unread: u32,
     next_id: u64,
+    /// When the peer's typing indicator expires (None = not typing).
+    typing_until: Option<std::time::Instant>,
 }
 
 impl Default for CoreState {
@@ -92,10 +105,12 @@ impl Default for CoreState {
             listening: false,
             peer: None,
             peer_addr: None,
+            pending_peer_addr: None,
             items: Vec::new(),
             banner: None,
             unread: 0,
             next_id: 1,
+            typing_until: None,
         }
     }
 }
@@ -113,9 +128,17 @@ impl CoreState {
             invite_url: self.invite_url.clone(),
             listening: self.listening,
             peer: self.peer.clone(),
+            pending_peer: self.pending_peer_addr.as_deref().map(|addr| Peer {
+                label: mask(addr),
+                state: ConnState::Bootstrapping,
+                latency_ms: None,
+            }),
             items: Arc::new(self.items.clone()),
             banner: self.banner.clone(),
             unread: self.unread,
+            peer_typing: self
+                .typing_until
+                .is_some_and(|until| until > std::time::Instant::now()),
         }
     }
 }
@@ -226,9 +249,39 @@ impl Session {
         let _ = self.cmd_tx.send(Command::SendVoice(voice));
     }
 
+    /// Sends a typing indicator to the active peer (ephemeral, best-effort).
+    pub fn send_typing(&self, typing: bool) {
+        let _ = self.cmd_tx.send(Command::SendTyping(typing));
+    }
+
     /// Saves a received file to the downloads directory.
     pub fn save_file(&self, id: u64) {
         let _ = self.cmd_tx.send(Command::SaveFile { id });
+    }
+
+    /// Retries a failed send (no-op unless the item's delivery is `Failed`).
+    pub fn retry(&self, id: u64) {
+        let _ = self.cmd_tx.send(Command::Retry(id));
+    }
+
+    /// Leaves the current room and stops listening.
+    pub fn leave_room(&self) {
+        let _ = self.cmd_tx.send(Command::LeaveRoom);
+    }
+
+    /// Leaves the current room and starts a fresh listener.
+    pub fn new_room(&self) {
+        let _ = self.cmd_tx.send(Command::NewRoom);
+    }
+
+    /// Accepts a pending peer-switch request.
+    pub fn accept_peer(&self) {
+        let _ = self.cmd_tx.send(Command::AcceptPeer);
+    }
+
+    /// Declines a pending peer-switch request.
+    pub fn decline_peer(&self) {
+        let _ = self.cmd_tx.send(Command::DeclinePeer);
     }
 
     /// Tells the core whether the window is focused (for notifications).
@@ -296,6 +349,17 @@ impl Driver {
                         Some(Command::SendText(text)) => self.do_send_text(text),
                         Some(Command::SendFile(path)) => self.do_send_file(path).await,
                         Some(Command::SendVoice(voice)) => self.do_send_voice(voice),
+                        Some(Command::SendTyping(typing)) => self.do_send_typing(typing),
+                        Some(Command::TypingExpired) => {
+                            if self
+                                .state
+                                .typing_until
+                                .is_some_and(|until| until <= std::time::Instant::now())
+                            {
+                                self.state.typing_until = None;
+                                self.publish();
+                            }
+                        }
                         Some(Command::SendDone {
                             id,
                             addr,
@@ -303,6 +367,11 @@ impl Driver {
                             result,
                         }) => self.handle_send_done(id, &addr, label, result),
                         Some(Command::SaveFile { id }) => self.do_save_file(id),
+                        Some(Command::Retry(id)) => self.do_retry(id),
+                        Some(Command::LeaveRoom) => self.do_leave_room(false).await,
+                        Some(Command::NewRoom) => self.do_leave_room(true).await,
+                        Some(Command::AcceptPeer) => self.do_accept_peer(),
+                        Some(Command::DeclinePeer) => self.do_decline_peer(),
                         Some(Command::SetFocused(f)) => {
                             self.config.focused.store(f, std::sync::atomic::Ordering::SeqCst);
                             if f { self.state.unread = 0; self.publish(); }
@@ -367,7 +436,14 @@ impl Driver {
         self.state.banner = None;
         self.publish();
 
-        match send_envelope(&self.transport, addr, &Meta::Hello { reply_to: our_addr }, &[]).await {
+        match send_envelope(
+            &self.transport,
+            addr,
+            &Meta::Hello { reply_to: our_addr },
+            &[],
+        )
+        .await
+        {
             Ok(()) => match self.transport.ping(addr).await {
                 Ok(ms) => {
                     let path = self.transport.status(addr).await.path;
@@ -555,6 +631,17 @@ impl Driver {
         self.spawn_send(id, addr, "Voice send", meta, data);
     }
 
+    fn do_send_typing(&mut self, typing: bool) {
+        let Some(addr) = self.state.peer_addr.clone() else {
+            return;
+        };
+        let transport = self.transport.clone();
+        tokio::spawn(async move {
+            // Best-effort: typing is ephemeral, so failures are swallowed.
+            let _ = send_envelope(&transport, &addr, &Meta::Typing { typing }, &[]).await;
+        });
+    }
+
     fn do_save_file(&mut self, id: u64) {
         let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) else {
             return;
@@ -573,6 +660,93 @@ impl Driver {
             }
             Err(e) => self.state.banner = Some(format!("Save failed: {e}")),
         }
+        self.publish();
+    }
+
+    fn do_retry(&mut self, id: u64) {
+        let Some(addr) = self.state.peer_addr.clone() else {
+            self.state.banner = Some("No peer to send to".into());
+            self.publish();
+            return;
+        };
+        let Some(item) = self.state.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        if item.delivery != Delivery::Failed {
+            return;
+        }
+        let (meta, payload) = match &item.kind {
+            ItemKind::Text(text) => (Meta::Text, text.clone().into_bytes()),
+            ItemKind::File(f) => (
+                Meta::File {
+                    name: f.name.clone(),
+                    mime: f.mime.clone(),
+                },
+                f.data.as_ref().clone(),
+            ),
+            ItemKind::Voice(v) => (
+                Meta::Voice {
+                    mime: v.mime.clone(),
+                    duration: v.duration,
+                },
+                v.data.as_ref().clone(),
+            ),
+            ItemKind::System(_) => return,
+        };
+        self.set_delivery(id, Delivery::Sending, None);
+        self.publish();
+        self.spawn_send(id, addr, "Retry", meta, payload);
+    }
+
+    async fn do_leave_room(&mut self, new_room: bool) {
+        self.transport.close().await;
+        self.state.local_addr = None;
+        self.state.invite_url = None;
+        self.state.listening = false;
+        self.state.peer = None;
+        self.state.peer_addr = None;
+        self.state.pending_peer_addr = None;
+        self.state.typing_until = None;
+        self.state.banner = Some(
+            if new_room {
+                "Starting a new room…"
+            } else {
+                "Left room"
+            }
+            .into(),
+        );
+        self.publish();
+        if new_room {
+            self.do_listen().await;
+        }
+    }
+
+    fn do_accept_peer(&mut self) {
+        let Some(addr) = self.state.pending_peer_addr.take() else {
+            return;
+        };
+        self.state.peer_addr = Some(addr.clone());
+        let label = TcAddress::parse(&addr)
+            .map(|a| a.masked())
+            .unwrap_or_else(|_| "peer".into());
+        let state = match self.state.peer.as_ref().map(|p| p.state) {
+            Some(s @ (ConnState::DirectUdp | ConnState::Relayed)) => s,
+            _ => ConnState::Relayed,
+        };
+        self.state.peer = Some(Peer {
+            label,
+            state,
+            latency_ms: None,
+        });
+        self.state.banner = Some("Peer connected".into());
+        self.publish();
+    }
+
+    fn do_decline_peer(&mut self) {
+        let Some(addr) = self.state.pending_peer_addr.take() else {
+            return;
+        };
+        self.state.banner = Some(format!("Ignored connection request from {}", mask(&addr)));
         self.publish();
     }
 
@@ -598,9 +772,25 @@ impl Driver {
     }
 
     fn handle_inbound(&mut self, inbound: Inbound) {
+        if !matches!(&inbound, Inbound::Control(_)) {
+            // A real item means the peer stopped typing.
+            self.state.typing_until = None;
+        }
         match inbound {
             Inbound::Control(Meta::Hello { reply_to }) => {
                 if TcAddress::parse(&reply_to).is_ok() {
+                    let switching = self
+                        .state
+                        .peer_addr
+                        .as_deref()
+                        .is_some_and(|current| current != reply_to);
+                    if switching {
+                        // A different peer is asking to take over: ask the user
+                        // instead of silently adopting it.
+                        self.state.pending_peer_addr = Some(reply_to);
+                        self.publish();
+                        return;
+                    }
                     self.state.peer_addr = Some(reply_to.clone());
                     let label = TcAddress::parse(&reply_to)
                         .map(|a| a.masked())
@@ -618,6 +808,21 @@ impl Driver {
                     self.publish();
                 }
             }
+            Inbound::Control(Meta::Typing { typing }) => {
+                self.state.typing_until = if typing {
+                    Some(std::time::Instant::now() + Duration::from_secs(4))
+                } else {
+                    None
+                };
+                if typing {
+                    let tx = self.cmd_tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        let _ = tx.send(Command::TypingExpired);
+                    });
+                }
+                self.publish();
+            }
             Inbound::Control(_) => {
                 // RTC signaling is Phase 2; ignore for now.
             }
@@ -627,11 +832,10 @@ impl Driver {
                 if !matches!(
                     self.state.peer.as_ref().map(|p| p.state),
                     Some(ConnState::DirectUdp | ConnState::Relayed)
-                ) {
-                    if let Some(addr) = self.state.peer_addr.clone() {
-                        self.state.banner = None;
-                        self.set_peer_state(&addr, ConnState::Relayed, None);
-                    }
+                ) && let Some(addr) = self.state.peer_addr.clone()
+                {
+                    self.state.banner = None;
+                    self.set_peer_state(&addr, ConnState::Relayed, None);
                 }
                 self.publish();
                 self.notify("New message");
@@ -716,18 +920,18 @@ async fn send_envelope(
     payload: &[u8],
 ) -> anyhow::Result<()> {
     let port = meta.port();
-    let mut conn = match tokio::time::timeout(Duration::from_secs(25), transport.dial(addr, port)).await
-    {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            transport.forget(addr).await;
-            return Err(e);
-        }
-        Err(_) => {
-            transport.forget(addr).await;
-            return Err(anyhow::anyhow!("dial timed out (25s)"));
-        }
-    };
+    let mut conn =
+        match tokio::time::timeout(Duration::from_secs(25), transport.dial(addr, port)).await {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => {
+                transport.forget(addr).await;
+                return Err(e);
+            }
+            Err(_) => {
+                transport.forget(addr).await;
+                return Err(anyhow::anyhow!("dial timed out (25s)"));
+            }
+        };
     let wire = wire::encode(meta, payload);
     tokio::time::timeout(Duration::from_secs(15), async {
         conn.write_all(&wire).await?;

@@ -1,12 +1,21 @@
 # Architecture — Tailglass Chat
 
-A Linux-native, encrypted, serverless peer-to-peer chat client. It is wire
+A cross-platform desktop, encrypted, serverless peer-to-peer chat client. It is wire
 compatible with [tailscale/tailcatchat](https://github.com/tailscale/tailcatchat),
-rendered with [MasterKPG/rust-glass](https://github.com/MasterKPG/rust-glass), and
-backed by [spullara/tailcat-rs](https://github.com/spullara/tailcat-rs).
+rendered with `eframe`/`egui` (crate `crates/chat-ui-eframe`, binary
+`tailglass-chat-egui`), and backed by [spullara/tailcat-rs](https://github.com/spullara/tailcat-rs).
 
-This document records the pre-flight inspection and the resulting decisions.
-It is written before application code, as required.
+> **Status note:** the original native UI was the `crates/chat-ui` client on
+> [MasterKPG/rust-glass](https://github.com/MasterKPG/rust-glass); that client has
+> since been **removed**, and `crates/chat-ui-eframe` is now the only native client.
+> Sections 1.x below record the original transport and UI investigation (including
+> the rust-glass capability audit) for historical context; the current-state
+> description is in section 2 and the appendix.
+
+This document records the original transport and UI investigation. The
+[messaging, privacy, and scale architecture](privacy-and-scale.md) covers the
+current encryption boundaries and the proposed username, group, presence, and
+offline delivery design.
 
 ## 1. Pre-flight inspection
 
@@ -36,7 +45,10 @@ Both reference crates were compiled on this machine:
 - `cargo build -p rust-glass` → success in 2m13s (dev, deps optimized).
 - `cargo build --lib` in `tailcat-rs` → success in 1m15s.
 
-### 1.2 rust-glass capability audit (desktop chat client)
+### 1.2 rust-glass capability audit (desktop chat client) — historical
+
+> Historical: the rust-glass client was evaluated here and later removed in favor
+> of `crates/chat-ui-eframe`. Kept for the record of the evaluation.
 
 `rust-glass` is a standalone immediate-mode framework inspired by `egui`. It is
 **not** an `egui` plugin, and `egui` is not embedded in it. The audit below maps
@@ -79,8 +91,10 @@ each required desktop-chat primitive to a concrete `rust-glass` API.
    accepts typed input, a CLI argument, and `xdg-open`/URL-handler launches, so a
    clipboard read is never on the critical path.
 
-No hard Linux blocker was found. The `egui`/`eframe` fallback crate described in
-the brief is therefore **not** needed; the UI shell stays on `rust-glass`.
+No hard Linux blocker was found. At the time, the `egui`/`eframe` fallback crate
+described in the brief was therefore **not** needed and the UI shell stayed on
+`rust-glass`. (Superseded: the rust-glass client was later removed and the native
+client moved to `crates/chat-ui-eframe`.)
 
 ### 1.3 Transport decision: `tailcat-rs` vs Go `libtailcat`
 
@@ -193,7 +207,7 @@ tailglass-chat/
         image.rs             # bounded thumbnail decode
         voice.rs             # Opus encode/decode + WebM/Ogg mux (feature gated)
       tests/                 # codec round-trips, invite, sanitize, two-peer integration
-    chat-ui/                 # rust-glass binary, thin
+    chat-ui-eframe/          # eframe/egui desktop binary (tailglass-chat-egui)
       src/main.rs
   docs/architecture.md
   README.md
@@ -223,12 +237,14 @@ tailglass-chat/
   detection, bounded image thumbnailing, and voice capture/playback via `cpal`
   (PipeWire/PulseAudio/ALSA backend) with Opus.
 
-### 2.2 chat-ui
+### 2.2 chat-ui-eframe
 
-A `rust-glass` binary. `impl App for ChatApp` renders snapshots from `chat-core` in
-`update(&mut self, ctx, info)`. It is deliberately thin: no protocol, no I/O, no
-state machine. Every action becomes a message to the core; every render reads an
-immutable snapshot. An alternate `egui`/`eframe` binary could wrap the same core.
+The only native client: an `eframe`/`egui` 0.37 binary (`tailglass-chat-egui`) with
+the `wgpu` renderer and the upstream `egui_glass` crate (see the appendix). It
+renders immutable snapshots from `chat-core` and is deliberately thin: no
+protocol, no I/O, no state machine. Every action becomes a message to the core.
+(The former `crates/chat-ui` rust-glass binary rendered the same snapshots and has
+been removed.)
 
 ## 3. Security model
 
@@ -253,34 +269,42 @@ immutable snapshot. An alternate `egui`/`eframe` binary could wrap the same core
 3. Manual interop checklist: native↔native and native↔browser `tailcatchat`.
 4. `cargo build --release`, README with system deps, and this document.
 
-## Appendix: `eframe` / `egui` (what they are, and why rust-glass here)
+## Appendix: the eframe desktop shell
 
-**`egui`** is an immediate-mode GUI library for Rust: you describe the whole UI
-every frame from a single `update(&mut self, ctx)` function. It is
-platform-agnostic and renders through a pluggable backend. `egui` itself draws
-nothing to a window; it produces meshes/textures that a backend paints.
+`crates/chat-ui-eframe` runs egui 0.37 through eframe's `wgpu` renderer. It
+registers the upstream `egui_glass` pipeline once at startup. It uses glass
+capsules for actions, a floating composer, a settings toolbar, and glass
+surfaces for the invite dialog and toasts. On compatible GPUs, the surfaces
+refract a shared static backdrop texture. While the invite dialog is open, a
+Balanced live pass samples the conversation under the dialog. The regular
+conversation view uses the static backdrop. The conversation remains on a dark
+reading surface. Dialogs ease into position, the Settings selection capsule
+slides between tabs, and new messages move into place without reflowing the
+timeline. Reduce motion disables those transitions.
 
-**`eframe`** is the *official application framework* around `egui`. It owns the
-window, the event loop, the GPU/GL context, persistence, and web (wasm) support,
-and calls your `egui::App::update`. In one line:
+The eframe `logic` callback drains session events, including when the window is
+hidden. The `ui` callback handles rendering and user input. The desktop shell
+consumes immutable `chat_core::Snapshot`s and issues commands through
+`chat_core::Session`.
 
-```
-eframe  =  egui (immediate-mode core)  +  native/web host (winit + glow/wgpu)
-```
+The Linux desktop entry starts the binary through `tailglass-launch`, installed by
+`scripts/install.sh`. The entry holds an exclusive lock for the life of the
+launched process. Reopening from the menu works after the first window exits.
 
-Backends: `egui_glow` (OpenGL) and `egui-wgpu` (wgpu). Both `egui` and `eframe`
-are at **0.38.1** on crates.io (checked 2026-12).
+### Glass renderer comparison
 
-**Why Tailglass uses `rust-glass` instead of `eframe`:** `rust-glass` is a
-standalone immediate-mode framework inspired by `egui`, but it ships its own GPU
-renderer (wgpu 30) with Liquid-Glass blur/refraction, springs, AccessKit, cosmic
-text, and a widget set (panels, modals, sheets, toasts) we want for a native
-"messenger" feel. It is **not** an `egui` plugin and we do not embed `egui` in it.
+| Crate tested or screened | Compatibility with Tailglass | Material and motion |
+| --- | --- | --- |
+| [`egui_glass` 0.2.0](https://github.com/heonny/egui-glass) | egui and egui-wgpu 0.37, wgpu 30. Static and live modes rendered on the native development machine. | Refraction, blur, beveled highlights, and finished glass controls. It is the closest fit to the rust-glass material. Egui drives movement between Tailglass UI states. |
+| [`egui-shader-layers` 0.2.0](https://docs.rs/egui-shader-layers/0.2.0/egui_shader_layers/) | The published adapter uses egui and egui-wgpu 0.36. Screened against the Tailglass manifest. | General shader layers with blur and lens effects. The app supplies the finished widgets, their material styling, and their animation. |
+| [`backdrop-blur-egui` 0.2.0](https://docs.rs/backdrop-blur-egui/0.2.0/backdrop_blur_egui/) | The published adapter uses egui 0.34 and wgpu 29. Screened against the Tailglass manifest. Its wgpu mode also requires an app-owned render loop. | Live frosting and tint. Its eframe integration uses Glow and the app supplies widget styling, refraction, and animation. |
 
-**Keeping the seam open:** the brief allows an `eframe` fallback if `rust-glass`
-ever hits a hard Linux blocker. That is why all UI-facing state lives in immutable
-`chat_core::Snapshot`s and all actions are commands to `chat_core::Session`. A
-future `crates/chat-ui-eframe` binary could `impl eframe::App` and render the same
-snapshots, swapping `eframe = "0.38"` in for `rust-glass = "0.4"` with zero changes
-to `chat-core`. No such fallback is currently needed: `rust-glass` builds and runs
-on this machine (Vulkan 1.4 / AMD Radeon 780M, Wayland + X11).
+The eframe test used the same moving glass panel over a registered striped
+texture and egui-rendered text. Static glass sampled only the texture.
+`LiveBackdrop` at Balanced quality also softened the text behind the panel while
+its foreground controls stayed sharp. This was a visual test, with no GPU timing
+or browser measurements. The invite dialog uses live glass on adapters that
+support backdrop texture views. The off-screen pass repeats timeline layout,
+so the visible pass alone can submit session commands. Attachment thumbnails
+keep their space in the off-screen pass with a solid placeholder because
+ordinary egui textures are local to their renderer.

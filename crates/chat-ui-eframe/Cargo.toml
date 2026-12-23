@@ -3,7 +3,7 @@ name = "chat-ui-eframe"
 description = "Tailglass Chat cross-platform desktop client (eframe/egui)"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 
 [[bin]]
@@ -11,12 +11,18 @@ name = "tailglass-chat-egui"
 path = "src/main.rs"
 
 [dependencies]
+chat-auth = { path = "../chat-auth" }
 chat-core = { path = "../chat-core" }
-egui-glass = { path = "../egui-glass" }
-eframe = "0.31"
+cpal = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+uuid = { version = "1", features = ["v4"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "wayland", "x11"] }
+egui_glass = "0.2"
+notify-rust = "4"
 qrcode = "0.15"
 rfd = "0.15"
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = "3"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

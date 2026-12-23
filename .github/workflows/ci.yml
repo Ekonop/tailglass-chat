@@ -24,7 +24,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format
-        run: cargo fmt -p chat-core -p chat-ui -p tailglass-web -- --check
+        run: cargo fmt -p chat-core -p chat-ui-eframe -p tailglass-web -- --check
+      - name: Check egui desktop
+        run: cargo check --locked -p chat-ui-eframe
       - name: Clippy
         run: cargo clippy --all-targets -p chat-core -- -D warnings
       - name: Test
@@ -43,7 +45,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - uses: Swatinem/rust-cache@v2
       - name: Install wasm-bindgen-cli
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked

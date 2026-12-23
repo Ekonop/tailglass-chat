@@ -20,12 +20,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --bin tailglass-chat
+        run: cargo build --release --bin tailglass-chat-egui
       - name: Package
         run: |
           mkdir -p dist
-          tar -czf dist/tailglass-chat-${{ github.ref_name }}-x86_64-linux.tar.gz \
-            -C target/release tailglass-chat
+          tar -czf dist/tailglass-chat-egui-${{ github.ref_name }}-x86_64-linux.tar.gz \
+            -C target/release tailglass-chat-egui
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.tar.gz

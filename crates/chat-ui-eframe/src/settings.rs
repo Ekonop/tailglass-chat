@@ -9,6 +9,7 @@ pub struct Settings {
     pub notifications: bool,
     pub autoplay_voice: bool,
     pub enter_to_send: bool,
+    pub reduce_motion: bool,
     pub downloads_dir: PathBuf,
     pub derp_map_url: String,
     pub persist_identity: bool,
@@ -21,6 +22,7 @@ impl Default for Settings {
             notifications: true,
             autoplay_voice: false,
             enter_to_send: true,
+            reduce_motion: false,
             downloads_dir: default_downloads(),
             derp_map_url: String::new(),
             persist_identity: false,
@@ -60,16 +62,14 @@ impl Settings {
         }
     }
 
-    pub fn save(&self) {
-        let path = settings_path();
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            if std::fs::write(&path, json).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                }
-            }
-        }
+    pub fn save(&self) -> std::io::Result<()> {
+        let dir = config_dir();
+        let mut pending = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer_pretty(pending.as_file_mut(), self).map_err(std::io::Error::other)?;
+        pending.as_file().sync_all()?;
+        pending
+            .persist(dir.join("settings.json"))
+            .map_err(|error| error.error)?;
+        Ok(())
     }
 }

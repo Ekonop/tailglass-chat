@@ -10,6 +10,33 @@ All notable changes to this project are documented here. The format is based on
 - Web client skeleton (`web/`) targeting Vercel static deployment.
 - Settings page.
 - Documentation: architecture, deployment (Vercel + Neon), invite URL explainer.
+- `chat-ui-eframe` motion: per-item spring enter, FLIP layout glide, smooth
+  lerped scrolling, animated connection status dot, and painted delivery ticks
+  (spinner / drawn check / error shake).
+- Typing indicator: new `typing` envelope metadata on control port 100
+  (`chat_core::wire::Meta::Typing`) with a 4-second expiry and
+  `Snapshot::peer_typing`. The eframe composer sends throttled typing signals
+  and the header shows "Peer is typing…".
+- Native voice notes: record from the eframe composer (mono 48 kHz PCM encoded
+  to WebM/Opus via `chat_core::voice`) and play received notes back.
+- Retry button on failed outgoing messages (`Session::retry`).
+- Leave room / New room / Start room controls in the eframe sidebar
+  (`Session::leave_room` / `new_room`).
+- Peer-switch confirmation dialog when another peer connects
+  (`Session::accept_peer` / `decline_peer`, `Snapshot::pending_peer`).
+- Native contacts list and 30-second presence lease renewal using the desktop
+  account session. `chat_auth::sign_in` now returns `Account { handle, token }`.
+
+### Removed
+- Native rust-glass chat client `crates/chat-ui` (binary `tailglass-chat`) removed.
+  `crates/chat-ui-eframe` (binary `tailglass-chat-egui`) is now the only native
+  client. Known feature-parity gap vs. the removed client:
+  - Diagnostics badge (Direct UDP / DERP Relayed + latency) — the eframe client
+    shows connection state but not the latency badge.
+
+### Changed
+- `scripts/install.sh` now builds and installs `tailglass-chat-egui`
+  (previously `tailglass-chat`).
 
 ## [0.1.0] - 2026-12-23
 

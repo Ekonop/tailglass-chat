@@ -1,36 +1,38 @@
 # Agent notes — Tailglass Chat
 
-Native Linux p2p chat client (rust-glass UI, chat-core transport, Tailcat wire).
+Native cross-platform desktop p2p chat client (eframe/egui UI, chat-core transport, Tailcat wire).
 
 ## Build
-- Release: `cargo build --release --bin tailglass-chat`
+- Release: `cargo build --release --bin tailglass-chat-egui` (package `chat-ui-eframe`,
+  requires Rust 1.95+).
 - Dev build uses mold + sccache (see `.cargo/config.toml`); release transport
   profile is untouched (lto=thin, codegen-units=4, strip=true).
-- Deps: cpal (audio), rfd (file picker), notify-rust (notifications), qrcode,
-  image, tailcat 0.1. Vulkan/wayland via wgpu 30 (rust-glass).
+- Deps: eframe/egui 0.37 + `egui_glass`, rfd (file picker), notify-rust
+  (notifications), qrcode, tailcat 0.1. Vulkan/wayland via wgpu 30.
 
 ## Install (user-level, no root)
 - `./scripts/install.sh` builds + installs; `--no-build` reuses the release
   binary; `--uninstall` removes it.
-- Installs to: `~/.local/bin/tailglass-chat`,
-  `~/.local/share/applications/tailglass-chat.desktop`,
-  `~/.local/share/icons/hicolor/*/apps/tailglass-chat.png` (6 sizes), then
+- Installs to: `~/.local/bin/tailglass-chat-egui`,
+  `~/.local/share/applications/tailglass-chat-egui.desktop`,
+  `~/.local/share/icons/hicolor/*/apps/tailglass-chat-egui.png` (6 sizes), then
   refreshes desktop + icon caches (update-desktop-database, gtk-update-icon-cache).
+  Legacy `tailglass-chat` (rust-glass) artifacts are removed.
 - Icon source: `assets/tailglass-chat.png` (generated with PIL). Desktop file
-  is `StartupWMClass=tailglass-chat`, `Categories=Network;InstantMessaging;Chat;`.
+  is `StartupWMClass=tailglass-chat-egui`, `Categories=Network;InstantMessaging;Chat;`.
 
 ## Runtime notes
-- Launch: `tailglass-chat [--invite tc… | #invite=URL]` — a bare `tc…`/`#invite=`
+- Launch: `tailglass-chat-egui [--invite tc… | #invite=URL]` — a bare `tc…`/`#invite=`
   arg is also accepted.
 - Harmless `fontdb ... ._ManropeV5-*.otf malformed` warnings come from AppleDouble
   `._*` files in /usr/share/fonts; real fonts load fine. Safe to ignore.
 
 ## Launcher gotcha (KDE/Wayland) — fixed
-- plasmashell does NOT inherit the login shell PATH, so `Exec=tailglass-chat`
+- plasmashell does NOT inherit the login shell PATH, so `Exec=tailglass-chat-egui`
   failed to launch from the app menu. The desktop entry now uses an ABSOLUTE
-  path in both `Exec` and `TryExec` (`$HOME/.local/bin/tailglass-chat`).
+  path in both `Exec` and `TryExec` (`$HOME/.local/bin/tailglass-chat-egui`).
 - `StartupNotify=false` (the app does not send a startup-notification signal;
-  `true` could leave the launcher spinner stuck). `StartupWMClass=tailglass-chat`
+  `true` could leave the launcher spinner stuck). `StartupWMClass=tailglass-chat-egui`
   matches winit's default Wayland `app_id` (derived from the binary name).
 - After editing the .desktop, run `kbuildsycoca6` (or log out/in) so the menu
   reloads the entry.
@@ -60,10 +62,9 @@ Backend convention for this repo: Vercel Node functions under `web/api/` (see
 `docs/phone-verification.md`). Set `DATABASE_URL` (Neon) on Vercel — serverless
 functions don't share memory. Client: `web/src/verify.js`.
 
-## UI framework: rust-glass (not eframe/egui)
+## Desktop UI frameworks
 
-`rust-glass` and `eframe`/`egui` are **mutually exclusive UI shells** — do not try
-to "use eframe with rust-glass"; rust-glass is a standalone immediate-mode
-framework with its own wgpu renderer, not an egui plugin. If a fallback is ever
-needed, add a **separate** `crates/chat-ui-eframe` binary implementing
-`eframe::App` over the same `chat-core` snapshots. Keep `chat-core` UI-free.
+`crates/chat-ui-eframe` (binary `tailglass-chat-egui`) is the only native client.
+It uses eframe 0.37 with `wgpu` and the upstream `egui_glass` crate, and renders
+`chat-core` snapshots. The former `crates/chat-ui` (`tailglass-chat`, rust-glass)
+client has been removed. Keep `chat-core` UI-free.

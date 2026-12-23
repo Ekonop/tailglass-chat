@@ -4,19 +4,18 @@
 
 # Tailglass Chat
 
-**Encrypted, serverless, peer-to-peer chat — native on Linux, in the browser, wire-compatible with [tailcatchat](https://github.com/tailscale/tailcatchat).**
+**Encrypted peer-to-peer chat — native on Linux, in the browser, wire-compatible with [tailcatchat](https://github.com/tailscale/tailcatchat).**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.91%2B-orange.svg)](https://www.rust-lang.org)
-[![UI](https://img.shields.io/badge/UI-rust--glass-6E8BFF.svg)](https://github.com/MasterKPG/rust-glass)
+[![UI](https://img.shields.io/badge/UI-eframe%2Fegui-6E8BFF.svg)](https://github.com/emilk/egui)
 [![Transport](https://img.shields.io/badge/transport-tailcat--rs-blueviolet.svg)](https://github.com/spullara/tailcat-rs)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![Deploy web client with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/Ekonop/tailglass-chat&root-directory=web&build-command=npm%20run%20build&output-directory=dist)
 
-No account required. No servers holding your messages. Two people, a
-`tc…` address shared over any channel you trust, and end-to-end WireGuard
-encryption handled by [Tailcat](https://github.com/tailscale/tailcat).
-Optional encrypted profile sync and WhatsApp Reverse OTP live on Vercel + Neon.
+Tailglass accounts use the web sign-in page on every platform. Chat messages
+travel over the end-to-end encrypted [Tailcat](https://github.com/tailscale/tailcat)
+connection. The Vercel and Neon backend handles accounts and encrypted profiles.
 
 </div>
 
@@ -30,6 +29,7 @@ Optional encrypted profile sync and WhatsApp Reverse OTP live on Vercel + Neon.
 - [Quick start](#quick-start)
 - [How the invite URL works](#how-the-invite-url-works)
 - [Architecture](#architecture)
+- [Messaging privacy and scale](docs/privacy-and-scale.md)
 - [Wire protocol](#wire-protocol)
 - [Building from source](#building-from-source)
 - [Web build & deployment](#web-build--deployment)
@@ -48,7 +48,7 @@ pieces:
 | --- | --- | --- |
 | **Transport** | [`tailcat`](https://github.com/spullara/tailcat-rs) 0.1 (Rust) | WireGuard-encrypted TCP streams over DERP relays with direct-UDP upgrade. No daemon, no root, no TUN. |
 | **Wire format** | [`tailscale/tailcatchat`](https://github.com/tailscale/tailcatchat) | The `TCH1` envelope and ports 100/101/102/103 used for handshake, text, files, and voice. |
-| **UI** | [`rust-glass`](https://github.com/MasterKPG/rust-glass) 0.4 | GPU-rendered, Liquid-Glass-style immediate mode UI on `wgpu` + `winit`. |
+| **UI** | [`eframe`/`egui`](https://github.com/emilk/egui) 0.37 + [`egui_glass`](https://github.com/heonny/egui-glass) | GPU-rendered, Liquid-Glass-style immediate mode UI on `wgpu` + `winit`. |
 
 Because the wire format matches `tailcatchat` byte-for-byte, a Tailglass user can
 chat with someone using the official browser app at
@@ -60,19 +60,22 @@ chat with someone using the official browser app at
   full `#invite=` URL, or scan a QR code.
 - **Bidirectional handshake** — an automatic Port 100 `hello` exchange so both peers
   can send immediately.
-- **Text messaging** — timestamps, delivery status (`Sending…` / `Sent` / `Failed`
+- **Text messaging** — local-time timestamps, delivery status (`Sending…` / `Sent` / `Failed`
   with inline errors), `Enter` to send, `Shift+Enter` for a newline, non-blocking
   sends, and auto-scroll.
 - **File transfers** — native file picker and window drag-and-drop, inline image
   previews, safe save to Downloads (collision-safe filenames), path-traversal and
   size limits.
-- **Voice notes** — push-to-talk via the mic button (or hold `Enter` in an empty
-  composer on `rust-glass`), encoded as WebM/Opus so they play directly in the
-  browser.
+- **Voice notes** — record a voice note from the native composer (WebM/Opus via
+  `chat-core`) and play received notes back natively and in the browser.
+- **Typing indicator** — a real `typing` envelope meta type on the control port
+  with a 4-second expiry; the native header shows "Peer is typing…".
+- **Contacts & presence (native)** — the desktop client lists account contacts
+  and renews a presence lease every 30 seconds.
 - **Diagnostics** — a live badge showing **Direct UDP** vs **DERP Relayed** with peer
   latency.
-- **Desktop clients** — `tailglass-chat` (`rust-glass`, Linux) and
-  `tailglass-chat-egui` (`eframe`/`egui`, cross-platform Linux/macOS/Windows).
+- **Desktop client** — `tailglass-chat-egui` (`eframe`/`egui` 0.37 with `wgpu`,
+  cross-platform Linux/macOS/Windows).
 - **Desktop integration** — `--invite` CLI launch, custom DERP map setting
   (`~/.config/tailglass-chat/settings.json`), and clean teardown.
 
@@ -96,15 +99,15 @@ chat with someone using the official browser app at
 ```bash
 git clone https://github.com/Ekonop/tailglass-chat.git
 cd tailglass-chat
-cargo build --release --bin tailglass-chat
+cargo build --release --bin tailglass-chat-egui
 ./scripts/install.sh --no-build     # installs to ~/.local (no root)
 ```
 
 Then open **Tailglass Chat** from your app launcher, or run:
 
 ```bash
-tailglass-chat                                   # start a room
-tailglass-chat "https://…/#invite=tc…"           # join from an invite
+tailglass-chat-egui                                   # start a room
+tailglass-chat-egui "https://…/#invite=tc…"           # join from an invite
 ```
 
 > On KDE/Wayland the launcher uses an absolute `Exec` path (see the
@@ -177,7 +180,7 @@ tailglass-chat/
 │   │   ├── files.rs         #   sanitize, MIME, safe save
 │   │   ├── image.rs         #   bounded thumbnail decode
 │   │   └── voice.rs         #   Opus <-> WebM/Ogg
-│   └── chat-ui/            # rust-glass binary (thin)
+│   └── chat-ui-eframe/     # eframe/egui desktop binary (tailglass-chat-egui)
 ├── web/                    # browser client (wasm + Vite)
 ├── docs/                   # architecture.md, deployment, screenshots
 └── scripts/                # install.sh, web build
@@ -221,10 +224,11 @@ fixtures.
 sudo pacman -S --needed vulkan-radeon pipewire pipewire-pulse libxkbcommon clang mold sccache
 ```
 
-Build and test:
+Build and test (the native client requires Rust 1.95 or later and a
+`wgpu`-compatible adapter):
 
 ```bash
-cargo build --release --bin tailglass-chat
+cargo build --release --bin tailglass-chat-egui
 cargo test -p chat-core --features voice
 ```
 
@@ -314,7 +318,8 @@ Standing on the shoulders of:
 - [**tailscale/tailcat**](https://github.com/tailscale/tailcat) and
   [**spullara/tailcat-rs**](https://github.com/spullara/tailcat-rs) — the transport.
 - [**tailscale/tailcatchat**](https://github.com/tailscale/tailcatchat) — the wire format & UX.
-- [**MasterKPG/rust-glass**](https://github.com/MasterKPG/rust-glass) — the UI framework.
+- [**emilk/egui**](https://github.com/emilk/egui) and
+  [**heonny/egui-glass**](https://github.com/heonny/egui-glass) — the native UI framework and glass materials.
 - [**BoringTun**](https://github.com/cloudflare/boringtun) — WireGuard in userspace.
 
 <div align="center"><sub>Built with Rust. Encrypted by default. No servers in the middle.</sub></div>

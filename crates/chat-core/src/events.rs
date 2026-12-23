@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chrono::{DateTime, Local, NaiveTime};
+
 /// Connection state of the active peer, mirroring the UI badge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnState {
@@ -52,6 +54,13 @@ pub struct ChatItem {
     pub delivery: Delivery,
     /// For inbound failures, a short reason.
     pub error: Option<String>,
+}
+
+impl ChatItem {
+    /// Returns the time of day in the system time zone at this item's timestamp.
+    pub fn local_time(&self) -> Option<NaiveTime> {
+        DateTime::from_timestamp(self.timestamp, 0).map(|utc| utc.with_timezone(&Local).time())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -112,10 +121,14 @@ pub struct Snapshot {
     pub invite_url: Option<String>,
     pub listening: bool,
     pub peer: Option<Peer>,
+    /// A peer switch awaiting confirmation (see `Session::accept_peer`).
+    pub pending_peer: Option<Peer>,
     pub items: Arc<Vec<ChatItem>>,
     /// A transient banner message (errors, notices).
     pub banner: Option<String>,
     pub unread: u32,
+    /// True while the peer's typing indicator is active (see `Meta::Typing`).
+    pub peer_typing: bool,
 }
 
 /// Events from the core to the UI.

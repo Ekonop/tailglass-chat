@@ -1,7 +1,7 @@
 # Contributing to Tailglass Chat
 
 Thanks for your interest! This project is a Rust workspace (`chat-core` +
-`chat-ui`) plus a web client (`web/`). Please keep PRs focused and small.
+`chat-ui-eframe`) plus a web client (`web/`). Please keep PRs focused and small.
 
 ## Development setup
 
@@ -31,7 +31,8 @@ All three must pass. CI runs the same checks.
 
 - `crates/chat-core` — protocol, transport, session, media. **No UI code here.**
   Anything user-visible is an event/snapshot consumed by the UI.
-- `crates/chat-ui` — the `rust-glass` desktop binary. Keep it thin.
+- `crates/chat-ui-eframe` — the `eframe`/`egui` desktop binary (`tailglass-chat-egui`).
+  Keep it thin.
 - `web/` — the browser client. Reuses `chat-core`'s wire codec via wasm.
 
 ## Code style

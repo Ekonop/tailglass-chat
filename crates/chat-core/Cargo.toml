@@ -21,6 +21,7 @@ hex = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 tailcat = { workspace = true, optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 
 # Voice notes (native only).
 cpal = { version = "0.18", optional = true }
@@ -31,7 +32,7 @@ ogg = { version = "0.9", optional = true }
 # Default for native builds.
 default = ["native", "voice"]
 # Everything that needs tokio + the tailcat socket transport.
-native = ["dep:tokio", "dep:anyhow", "dep:tracing", "dep:hex", "dep:sha2", "dep:image", "dep:tailcat"]
+native = ["dep:tokio", "dep:anyhow", "dep:tracing", "dep:hex", "dep:sha2", "dep:image", "dep:tailcat", "dep:chrono"]
 voice = ["native", "dep:cpal", "dep:opus", "dep:ogg"]
 
 [dev-dependencies]
