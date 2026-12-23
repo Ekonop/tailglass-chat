@@ -45,5 +45,7 @@ jobs:
         with:
           node-version: 20
       - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: npm ci || npm install
       - run: npm run build
