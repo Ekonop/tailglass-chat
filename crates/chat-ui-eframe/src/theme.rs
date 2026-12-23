@@ -15,6 +15,7 @@ pub const SUBTLE: Color32 = Color32::from_rgb(95, 102, 117); // #5f6675
 pub const ACCENT: Color32 = Color32::from_rgb(94, 124, 255); // #5e7cff
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(112, 139, 255);
 pub const OK: Color32 = Color32::from_rgb(63, 185, 80); // #3fb950
+#[allow(dead_code)]
 pub const WARN: Color32 = Color32::from_rgb(210, 153, 34); // #d29922
 pub const ERR: Color32 = Color32::from_rgb(248, 81, 73); // #f85149
 pub const INFO: Color32 = Color32::from_rgb(88, 166, 255); // #58a6ff

@@ -38,6 +38,8 @@ struct TailglassApp {
     qr_for: Option<String>,
     thumb_tex: HashMap<u64, TextureHandle>,
     toast: Option<(String, Instant)>,
+    last_focused: Option<bool>,
+    last_unread: u32,
     waker_installed: bool,
 }
 
@@ -74,6 +76,8 @@ impl TailglassApp {
             qr_for: None,
             thumb_tex: HashMap::new(),
             toast: None,
+            last_focused: None,
+            last_unread: 0,
             waker_installed: false,
         }
     }
@@ -680,8 +684,23 @@ impl eframe::App for TailglassApp {
             self.waker_installed = true;
         }
 
+        let focused = ctx.input(|i| i.focused);
+        if self.last_focused != Some(focused) {
+            self.session.set_focused(focused);
+            self.last_focused = Some(focused);
+        }
+
         self.handle_dropped_files(ctx);
         let snap = self.session.snapshot();
+        if snap.unread != self.last_unread {
+            self.last_unread = snap.unread;
+            let title = if snap.unread > 0 {
+                format!("Tailglass Chat ({})", snap.unread)
+            } else {
+                "Tailglass Chat".to_string()
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         self.sync_textures(ctx, &snap);
 
         self.render_sidebar(ctx, &snap);
@@ -708,7 +727,7 @@ fn render_text_bubble(ui: &mut egui::Ui, item: &ChatItem, text: &str, max_w: f32
         } else {
             (theme::SURFACE_2, Stroke::new(1.0_f32, theme::BORDER), theme::TEXT)
         };
-        Frame::new()
+        let resp = Frame::new()
             .fill(fill)
             .stroke(stroke)
             .corner_radius(CornerRadius::same(14))
@@ -716,9 +735,26 @@ fn render_text_bubble(ui: &mut egui::Ui, item: &ChatItem, text: &str, max_w: f32
             .show(ui, |ui| {
                 ui.set_max_width(max_w);
                 ui.add(egui::Label::new(RichText::new(text).size(13.5).color(text_color)).wrap());
-            });
+            })
+            .response;
+        resp.context_menu(|ui| {
+            if ui.button("Copy message").clicked() {
+                ui.ctx().copy_text(text.to_owned());
+                ui.close_menu();
+            }
+        });
         ui.add_space(2.0);
-        ui.label(RichText::new(format_meta(item)).size(11.0).color(theme::SUBTLE));
+        let meta_color = if item.delivery == Delivery::Failed {
+            theme::ERR
+        } else {
+            theme::SUBTLE
+        };
+        ui.label(RichText::new(format_meta(item)).size(11.0).color(meta_color));
+        if let Some(err) = &item.error {
+            if item.delivery == Delivery::Failed {
+                ui.label(RichText::new(err).size(10.5).color(theme::ERR));
+            }
+        }
     });
 }
 
