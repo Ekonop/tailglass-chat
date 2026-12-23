@@ -62,8 +62,18 @@ impl ChatApp {
         } else {
             Some(settings.derp_map_url.clone())
         };
+        let key = match chat_core::identity::load_or_create_key(
+            &settings::config_dir(),
+            settings.persist_identity,
+        ) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::warn!("could not load persistent identity: {e}");
+                None
+            }
+        };
         let transport = Arc::new(TailcatTransport::new(TailcatConfig {
-            key: None,
+            key,
             derp_map_url: derp,
         }));
         let mut cfg = SessionConfig::default();

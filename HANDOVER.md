@@ -51,21 +51,32 @@ scripts/install.sh    user-level desktop installer
 
 ## Current status
 
-- Native app: text, files (inline image previews), push-to-talk voice notes
-  (WebM/Opus), QR invites, diagnostics badge, **settings page** — all working.
-- Web client: builds (`npm run build` → `dist/`, ~997 KB wasm / 322 KB gzip),
-  deployable to Vercel as static + Node functions.
-- **Reverse OTP phone verification: shipped** (backend + client + tests + docs,
-  plus per-IP rate limiting on `/api/verify/start`).
-- **Encrypted Neon profiles + login backend: shipped** (`web/api/register.ts`,
-  `web/api/login.ts`, `web/api/profile.ts`, `web/api/_lib/{auth,jwt,profile-store,profiles,rate-limit}.ts`,
-  `web/api/schema.sql`, and browser WebCrypto helper `web/src/profile.js`).
+- Native apps:
+  - `crates/chat-ui` (`tailglass-chat`, `rust-glass`): text, files, push-to-talk
+    voice notes, QR invites, diagnostics badge, structured settings, persistent
+    `0600` identity (`chat_core::identity`).
+  - `crates/chat-ui-eframe` (`tailglass-chat-egui`, `eframe`/`egui` + `egui-glass`):
+    cross-platform desktop (Linux/macOS/Windows) with non-overlapping bubbles,
+    window focus (`set_focused`), unread title, inline delivery errors, copy menu,
+    QR modal, tabbed settings, persistent `0600` identity, fingerprint & rotate key.
+- `crates/egui-glass`: Tier 1 translucent dark theme & animated widgets (default) +
+  Tier 2 opt-in `--features blur` WGSL frosted-glass shader (`egui_wgpu::CallbackTrait`).
+- `crates/chat-core`: fixed `Waker::set_callback` bug, non-blocking spawned sends
+  with timeouts (10s dial / 10s write / 2s drain), state promotion, persistent
+  `0600` identity & `XXXX-XXXX` SHA-256 fingerprint (`identity.rs`).
+- Web client (`https://web-vansh-s-projects-a4a1ad71.vercel.app`, live on Vercel +
+  Neon): dark-minimal UI, animated intro/sign-in, Reverse OTP sheet, tabbed
+  settings, optimistic send, leave room, composer gating, scroll pinning + new-msg
+  pill, peer-switch confirm, real profile restore & non-destructive CAS sync,
+  WCAG AA contrast, reduced-motion fix, 44px mobile targets, safe areas.
+- **Reverse OTP phone verification: shipped** (backend + client + tests + docs +
+  per-IP rate limiting; fails closed on Vercel prod without `DATABASE_URL`).
+- **Encrypted Neon profiles + login backend: shipped & live** (`register`, `login`,
+  `salt` with anti-enumeration, `profile`, `rate-limit`, `schema.sql` applied on
+  Neon project `tailglass-chat`).
 - TTS / voice cloning: **designed, not implemented**.
-- Cross-platform desktop UI direction: keep `chat-core` UI-agnostic + keep `web/`
-  (HTML/JS + wasm) for web/mobile web; add `crates/chat-ui-eframe` for
-  Linux/macOS/Windows desktop when ready.
-- CI: `.github/workflows/ci.yml` — Rust fmt/clippy/test (chat-core) + web
-  (`npm test`, wasm build). All 27 web tests pass locally.
+- Tests: `chat-core` **44/44 unit + `two_peers` integration**; web **28/28**;
+  `egui-glass` clippy `-D warnings` clean (default + `--features blur`).
 
 ## Hard rules (do not violate)
 
