@@ -1,32 +1,322 @@
 // Tailglass Chat — browser client.
 //
 // The TCH1 envelope, port numbers, and invite parsing all come from the Rust
-// core (compiled to wasm in pkg/tailglass_web.js). This file only wires DOM to
-// that engine, so the browser speaks the exact same protocol as the native app
-// and tailscale/tailcatchat.
+// core (compiled to wasm in pkg/tailglass_web.js). This file wires the DOM,
+// animated onboarding/sign-in flow, Reverse OTP sheet, and responsive chat
+// workspace to that engine.
 
 import init, {
   packText, packHello, packFile, unpackEnvelope, ports,
 } from "../pkg/tailglass_web.js";
+import { ProfileClient } from "./profile.js";
+import { VerificationFlow, isMobile, whatsappWebLink } from "./verify.js";
 
 const DERP_MAP_URL = new URL("./derpmap.json", location.href).toString();
 const KEY_STORAGE = "tailglass-web-key";
-const APP_URL = "https://tailscale.github.io/tailcatchat/";
+const ONBOARDED_KEY = "tailglass-onboarded";
+const SALT_CACHE_PREFIX = "tailglass-salt:";
 
 const $ = (id) => document.getElementById(id);
-const P = ports(); // { legacy, control, text, file, voice }
 
+let P = { legacy: 1, control: 100, text: 101, file: 102, voice: 103 };
 let listener = null;   // { addr, privateKeyJSON, close }
 let ourAddr = "";      // our listener address
 let peerAddr = "";     // active peer address
-let connected = false;
+let authMode = "signin";
+let otpCountdown = null;
+
+const profileClient = new ProfileClient();
+
+// ---- toast notifications --------------------------------------------------
+function toast(message, kind = "") {
+  const host = $("toast-host");
+  if (!host) return;
+  const el = document.createElement("div");
+  el.className = "toast" + (kind ? ` ${kind}` : "");
+  el.textContent = message;
+  host.append(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+// ---- onboarding & sign-in flow -------------------------------------------
+const OB_STEPS = {
+  intro: $("ob-intro"),
+  auth: $("ob-auth"),
+  otp: $("ob-otp"),
+};
+
+function showObStep(name) {
+  for (const [k, el] of Object.entries(OB_STEPS)) {
+    const active = k === name;
+    el.hidden = !active;
+    el.classList.toggle("active", active);
+  }
+  document.querySelectorAll(".ob-dot").forEach((d) => {
+    d.classList.toggle("active", d.dataset.dot === name);
+  });
+}
+
+function openOnboarding(step = "intro") {
+  const ob = $("onboarding");
+  ob.classList.remove("leaving", "hidden");
+  showObStep(step);
+}
+
+function closeOnboarding() {
+  localStorage.setItem(ONBOARDED_KEY, "1");
+  const ob = $("onboarding");
+  ob.classList.add("leaving");
+  setTimeout(() => ob.classList.add("hidden"), 260);
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const isSignIn = mode === "signin";
+  $("tab-signin").classList.toggle("active", isSignIn);
+  $("tab-signin").setAttribute("aria-selected", String(isSignIn));
+  $("tab-signup").classList.toggle("active", !isSignIn);
+  $("tab-signup").setAttribute("aria-selected", String(!isSignIn));
+  $("auth-heading").textContent = isSignIn ? "Sign in" : "Create account";
+  $("auth-submit").textContent = isSignIn ? "Sign in" : "Create encrypted profile";
+  $("auth-password").autocomplete = isSignIn ? "current-password" : "new-password";
+  $("auth-salt-field").hidden = !isSignIn;
+  $("auth-error").hidden = true;
+}
+
+function updateIdentityUI(handle, verified = false) {
+  const label = handle || "Guest";
+  $("user-label").textContent = label;
+  $("user-avatar").textContent = label.slice(0, 1).toUpperCase();
+  $("user-sub").textContent = verified
+    ? "Phone verified · Encrypted"
+    : handle
+      ? "Encrypted profile"
+      : "Ephemeral session";
+  $("open-signin-btn").textContent = handle ? "Account" : "Sign in";
+}
+
+function showAuthError(msg) {
+  const el = $("auth-error");
+  el.textContent = msg;
+  el.hidden = false;
+}
+
+// Navigation buttons inside onboarding
+$("ob-to-auth").onclick = () => showObStep("auth");
+$("ob-guest").onclick = () => { closeOnboarding(); toast("Guest session ready"); };
+$("ob-skip-auth").onclick = () => closeOnboarding();
+$("ob-auth-back").onclick = () => showObStep("intro");
+$("ob-to-otp").onclick = () => showObStep("otp");
+$("ob-otp-back").onclick = () => showObStep("auth");
+$("ob-otp-skip").onclick = () => closeOnboarding();
+$("tab-signin").onclick = () => setAuthMode("signin");
+$("tab-signup").onclick = () => setAuthMode("signup");
+
+// Auto-fill cached salt when typing handle in sign-in mode
+$("auth-handle").addEventListener("input", () => {
+  if (authMode !== "signin") return;
+  const h = $("auth-handle").value.trim().toLowerCase();
+  const cached = h ? localStorage.getItem(SALT_CACHE_PREFIX + h) : "";
+  if (cached && !$("auth-salt").value) $("auth-salt").value = cached;
+});
+
+$("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("auth-error").hidden = true;
+  const handle = $("auth-handle").value.trim().toLowerCase();
+  const password = $("auth-password").value;
+  if (!handle || handle.length < 3) {
+    showAuthError("Handle must be at least 3 characters.");
+    return;
+  }
+  if (!password || password.length < 8) {
+    showAuthError("Password must be at least 8 characters.");
+    return;
+  }
+
+  const submitBtn = $("auth-submit");
+  const prevLabel = submitBtn.textContent;
+  submitBtn.disabled = true;
+  submitBtn.textContent = authMode === "signin" ? "Signing in…" : "Creating…";
+
+  try {
+    if (authMode === "signup") {
+      // Public identity placeholder until the peer keypair is attached.
+      const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
+      const reg = await profileClient.register(handle, password, pubkey);
+      // Persist only the non-secret salt locally if provided by future server / login
+      updateIdentityUI(reg.handle);
+      toast(`Signed in as ${reg.handle}`, "ok");
+      showObStep("otp");
+    } else {
+      const salt = $("auth-salt").value.trim() || localStorage.getItem(SALT_CACHE_PREFIX + handle) || "";
+      if (!salt) {
+        showAuthError("Enter the recovery salt cached from your registered device.");
+        return;
+      }
+      const data = await profileClient.login(handle, password, salt);
+      if (data.kdf_salt) localStorage.setItem(SALT_CACHE_PREFIX + data.handle, data.kdf_salt);
+      updateIdentityUI(data.handle);
+      toast(`Welcome back, ${data.handle}`, "ok");
+      closeOnboarding();
+    }
+  } catch (err) {
+    showAuthError(String(err.message || err));
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = prevLabel;
+  }
+});
+
+// ---- Reverse OTP verification flow ---------------------------------------
+const otpFlow = new VerificationFlow({
+  onStart: (s) => renderOtpStart(s),
+  onError: (msg) => setOtpStatus(String(msg), "err"),
+}).onComplete((status) => {
+  if (status === "verified") {
+    setOtpStatus("Verified — continuing…", "ok");
+    updateIdentityUI(profileClient.handle || "Guest", true);
+    toast("WhatsApp verification complete", "ok");
+    setTimeout(() => closeOnboarding(), 1100);
+  } else if (status === "expired") {
+    setOtpStatus("This link expired. Start over.", "err");
+    $("otp-retry").hidden = false;
+  }
+});
+
+function setOtpStatus(text, kind = "") {
+  const el = $("otp-status");
+  el.textContent = text;
+  el.className = "otp-status" + (kind ? ` ${kind}` : "");
+}
+
+function renderOtpStart(s) {
+  $("otp-idle").hidden = true;
+  $("otp-active").hidden = false;
+  $("otp-retry").hidden = true;
+  setOtpStatus("Waiting for your WhatsApp message…");
+
+  $("otp-mobile-link").href = s.waLink;
+  $("otp-web-link").href = whatsappWebLink(s.waLink);
+
+  if (isMobile()) {
+    $("otp-qr-box").hidden = true;
+    try { location.href = s.waLink; } catch { /* user can tap button */ }
+  } else {
+    $("otp-qr-box").hidden = false;
+    renderQrInto($("otp-qr-box"), s.waLink, 190);
+  }
+
+  if (otpCountdown) clearInterval(otpCountdown);
+  const end = Date.now() + s.ttlSeconds * 1000;
+  const tick = () => {
+    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    const m = Math.floor(left / 60);
+    const sec = left % 60;
+    $("otp-countdown").textContent = `${m}:${String(sec).padStart(2, "0")}`;
+    if (left <= 0) clearInterval(otpCountdown);
+  };
+  tick();
+  otpCountdown = setInterval(tick, 1000);
+}
+
+async function renderQrInto(container, text, size = 220) {
+  container.innerHTML = '<span class="spinner"></span>';
+  try {
+    const QR = (await import("https://esm.sh/qrcode@1.5.4")).default;
+    const canvas = document.createElement("canvas");
+    await QR.toCanvas(canvas, text, { width: size, margin: 1 });
+    container.innerHTML = "";
+    container.appendChild(canvas);
+  } catch {
+    container.textContent = "QR unavailable — use the link below.";
+  }
+}
+
+$("otp-start").onclick = async () => {
+  try {
+    await otpFlow.start();
+  } catch (e) {
+    setOtpStatus(String(e.message || e), "err");
+  }
+};
+$("otp-retry").onclick = async () => {
+  try {
+    await otpFlow.start();
+  } catch (e) {
+    setOtpStatus(String(e.message || e), "err");
+  }
+};
+
+// Sidebar shortcuts back into auth / verify
+$("open-signin-btn").onclick = () => {
+  closeDrawer();
+  openOnboarding("auth");
+  setAuthMode("signin");
+};
+$("open-verify-btn").onclick = () => {
+  closeDrawer();
+  openOnboarding("otp");
+};
+
+// ---- mobile drawer --------------------------------------------------------
+function openDrawer() {
+  $("sidebar").classList.add("open");
+  $("drawer-scrim").hidden = false;
+}
+function closeDrawer() {
+  $("sidebar").classList.remove("open");
+  $("drawer-scrim").hidden = true;
+}
+$("drawer-open").onclick = openDrawer;
+$("drawer-close").onclick = closeDrawer;
+$("drawer-scrim").onclick = closeDrawer;
+
+// ---- QR modal & invite copy ----------------------------------------------
+function currentInviteUrl() {
+  if (!ourAddr) return "";
+  return `${location.origin}${location.pathname}#invite=${encodeURIComponent(ourAddr)}`;
+}
+
+async function copyInvite() {
+  const url = currentInviteUrl();
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Invite link copied", "ok");
+  } catch {
+    toast("Could not copy automatically", "err");
+  }
+}
+
+$("qr-btn").onclick = () => {
+  const url = currentInviteUrl();
+  if (!url) return;
+  $("qr-modal").classList.remove("hidden");
+  renderQrInto($("qr-holder"), url, 220);
+};
+$("qr-close").onclick = () => $("qr-modal").classList.add("hidden");
+$("qr-copy").onclick = copyInvite;
+$("copy-invite-btn").onclick = copyInvite;
+$("qr-modal").addEventListener("click", (e) => {
+  if (e.target === $("qr-modal")) $("qr-modal").classList.add("hidden");
+});
 
 // ---- boot -----------------------------------------------------------------
-await init();
-$("send").disabled = false;
+const hasInviteHash = Boolean(inviteFromHash());
+if (localStorage.getItem(ONBOARDED_KEY) === "1" || hasInviteHash) {
+  $("onboarding").classList.add("hidden");
+}
 
-if (inviteFromHash()) {
-  connectFromInvite();
+try {
+  await init();
+  P = ports();
+  $("send").disabled = false;
+  if (hasInviteHash) connectFromInvite();
+} catch (err) {
+  setPeer("Wasm init failed", "err");
+  toast("Failed to initialize chat engine", "err");
+  console.error(err);
 }
 
 // ---- room -----------------------------------------------------------------
@@ -44,14 +334,18 @@ async function startListener() {
     });
     localStorage.setItem(KEY_STORAGE, listener.privateKeyJSON);
     ourAddr = listener.addr;
-    $("room-label").textContent = "Room · " + mask(listener.addr);
+    $("room-label").textContent = mask(listener.addr);
     $("qr-btn").disabled = false;
-    $("start-btn").textContent = "Room is open";
+    $("copy-invite-btn").hidden = false;
+    $("start-btn").textContent = "Room open";
     setPeer("Listening", "info");
+    $("header-subtitle").textContent = "Share your invite link or QR code to connect";
+    toast("Room is open", "ok");
     return listener;
   } catch (e) {
     $("start-btn").disabled = false;
-    $("room-label").textContent = "Listen failed: " + e.message;
+    $("room-label").textContent = "Listen failed";
+    toast(`Listen failed: ${e.message}`, "err");
     throw e;
   }
 }
@@ -63,7 +357,11 @@ const tgDial = (opts) => globalThis.tgDial(opts);
 $("join-btn").onclick = () => {
   const raw = $("invite").value.trim();
   const addr = parseInvite(raw);
-  if (!addr) { alert("That doesn't look like a tc… address or invite URL."); return; }
+  if (!addr) {
+    toast("Enter a valid tc… address or invite URL", "err");
+    return;
+  }
+  closeDrawer();
   joinAddress(addr);
 };
 
@@ -71,15 +369,15 @@ async function joinAddress(addr) {
   peerAddr = addr;
   setPeer("Connecting…", "info");
   await startListener();
-  // Bidirectional handshake: tell the host our own listener address.
   try {
     await sendEnvelope(addr, packHello(ourAddr), P.control);
-    connected = true;
-    setPeer("Peer connected", "ok");
-    system("they're hear meow");
+    setPeer("Connected", "ok");
+    $("header-title").textContent = mask(addr);
+    $("header-subtitle").textContent = "End-to-end encrypted peer session";
+    system("Peer connected — end-to-end encrypted");
   } catch (e) {
     setPeer("Handshake failed", "err");
-    system("handshake failed: " + e.message);
+    system("Handshake failed: " + e.message);
   }
 }
 
@@ -89,14 +387,14 @@ async function handleConnection(conn) {
   const bytes = await readAll(conn);
   if (port === P.control) {
     try {
-      // `hello` carries replyTo in the JSON header; read it directly.
       const len = new DataView(bytes.buffer).getUint32(4);
       const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + len)));
       if (meta.type === "hello" && meta.replyTo) {
         peerAddr = meta.replyTo;
-        connected = true;
-        setPeer("Peer connected", "ok");
-        system("they're hear meow");
+        setPeer("Connected", "ok");
+        $("header-title").textContent = mask(peerAddr);
+        $("header-subtitle").textContent = "End-to-end encrypted peer session";
+        system("Peer connected — end-to-end encrypted");
       }
     } catch (_) {}
     return;
@@ -113,7 +411,7 @@ async function handleConnection(conn) {
       addMessage("file", { blob, name: item.name }, false);
     }
   } catch (e) {
-    system("could not read message: " + e.message);
+    system("Could not read message: " + e.message);
   }
 }
 
@@ -157,7 +455,7 @@ async function sendText() {
     await sendEnvelope(peerAddr, packText(text), P.text);
     addMessage("text", { text }, true);
     $("msg").value = "";
-  } catch (e) { system("send failed: " + e.message); }
+  } catch (e) { system("Send failed: " + e.message); }
 }
 
 $("file").onclick = () => {
@@ -170,7 +468,7 @@ $("file").onclick = () => {
     try {
       await sendEnvelope(peerAddr, packFile(f.name, f.type || "application/octet-stream", buf), P.file);
       addMessage("file", { blob: f, name: f.name }, true);
-    } catch (e) { system("file send failed: " + e.message); }
+    } catch (e) { system("File send failed: " + e.message); }
   };
   input.click();
 };
@@ -178,6 +476,7 @@ $("file").onclick = () => {
 // ---- voice ----------------------------------------------------------------
 let mediaRecorder = null;
 let chunks = [];
+let started = 0;
 $("ptt").addEventListener("pointerdown", async (e) => {
   e.preventDefault();
   if (!peerAddr) return;
@@ -194,12 +493,12 @@ $("ptt").addEventListener("pointerdown", async (e) => {
       try {
         await sendEnvelope(peerAddr, packVoice(blob.type, duration, buf), P.voice);
         addMessage("voice", { blob, duration }, true);
-      } catch (err) { system("voice send failed: " + err.message); }
+      } catch (err) { system("Voice send failed: " + err.message); }
     };
-    var started = performance.now();
+    started = performance.now();
     mediaRecorder.start();
     $("ptt").classList.add("recording");
-  } catch (err) { system("microphone unavailable: " + err.message); }
+  } catch (err) { system("Microphone unavailable: " + err.message); }
 });
 ["pointerup", "pointerleave", "pointercancel"].forEach((n) =>
   $("ptt").addEventListener(n, (e) => {
@@ -209,7 +508,6 @@ $("ptt").addEventListener("pointerdown", async (e) => {
   }),
 );
 
-// Voice envelope needs a dedicated packer; build it from packFile-like shape.
 function packVoice(mime, duration, data) {
   const json = new TextEncoder().encode(JSON.stringify({ type: "voice", mime, duration, v: 1 }));
   const out = new Uint8Array(8 + json.length + data.length);
@@ -219,7 +517,7 @@ function packVoice(mime, duration, data) {
   return out;
 }
 
-// ---- rendering ------------------------------------------------------------
+// ---- rendering (XSS-safe) -------------------------------------------------
 function addMessage(kind, data, mine) {
   $("empty")?.remove();
   const el = document.createElement("div");
@@ -234,12 +532,19 @@ function addMessage(kind, data, mine) {
     const url = URL.createObjectURL(data.blob);
     if (data.blob.type.startsWith("image/")) {
       const img = document.createElement("img");
-      img.className = "preview"; img.src = url; img.alt = data.name;
+      img.className = "preview"; img.src = url; img.alt = String(data.name || "image");
       el.append(img);
     }
     const row = document.createElement("div");
     row.className = "file";
-    row.innerHTML = `📄 <span>${data.name}</span> · <a href="${url}" download="${data.name}">Download</a>`;
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = String(data.name || "file");
+    const sep = document.createTextNode(" · ");
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = String(data.name || "file");
+    link.textContent = "Download";
+    row.append(nameSpan, sep, link);
     el.append(row);
   } else if (kind === "voice") {
     const audio = document.createElement("audio");
@@ -262,6 +567,8 @@ function system(text) {
 function setPeer(text, kind) {
   $("peer-status").textContent = text;
   $("dot").className = "dot " + (kind || "");
+  $("header-status").textContent = text;
+  $("header-dot").className = "dot " + (kind || "");
 }
 
 // ---- invite parsing (mirrors crates/chat-core/src/invite.rs) ---------------
