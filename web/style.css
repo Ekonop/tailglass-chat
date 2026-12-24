@@ -197,6 +197,17 @@ body::after {
 
 .ob-step { display: flex; flex-direction: column; gap: 14px; }
 .ob-step.active { animation: stepIn 320ms var(--ease-out) both; }
+#ob-transition { align-items: center; text-align: center; }
+.transition-icon {
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  margin: 12px auto 4px;
+  color: var(--accent);
+}
+.transition-icon .spinner { width: 28px; height: 28px; }
+#transition-status { text-align: center; }
 
 .ob-mark {
   width: 56px;

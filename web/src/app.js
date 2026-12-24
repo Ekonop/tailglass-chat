@@ -5,9 +5,6 @@
 // animated onboarding/sign-in flow and responsive chat
 // workspace to that engine.
 
-import init, {
-  packText, packHello, packFile, unpackEnvelope, ports,
-} from "../pkg/tailglass_web.js";
 import { ProfileClient } from "./profile.js";
 
 const DERP_MAP_URL = new URL("./derpmap.json", location.href).toString();
@@ -102,6 +99,8 @@ let authMode = "signin";
 let sessionExpiry = null;
 let sessionGeneration = 0;
 let chatEngineReady = false;
+let chatModule = null;
+let chatEnginePromise = null;
 let providerUser = null;
 let presenceClient = null;
 let presenceSubscription = null;
@@ -118,6 +117,9 @@ try {
   if (saved) providerRedirect = JSON.parse(saved);
   sessionStorage.removeItem(PROVIDER_REDIRECT_KEY);
 } catch { /* browser storage may be unavailable */ }
+const providerReturnParams = new URLSearchParams(location.search);
+const hasProviderReturn = Boolean(providerRedirect) || ["code", "state", "eventId", "firebaseError"]
+  .some((key) => providerReturnParams.has(key));
 const desktopSignIn = readDesktopSignIn() ?? readDesktopSignIn(providerRedirect?.desktop);
 if (!location.hash && providerRedirect?.invite?.startsWith("#invite=")) {
   history.replaceState(null, "", providerRedirect.invite);
@@ -165,44 +167,86 @@ function toast(message, kind = "") {
 // ---- onboarding & sign-in flow -------------------------------------------
 const OB_STEPS = {
   auth: $("ob-auth"),
+  transition: $("ob-transition"),
 };
+let onboardingCloseTimer = null;
 
 function showObStep(name) {
   for (const [k, el] of Object.entries(OB_STEPS)) {
     const active = k === name;
     el.hidden = !active;
-    el.classList.toggle("active", active);
+    el.classList.remove("active");
+    if (active) {
+      // Restart the screen-enter animation when returning from another step.
+      void el.offsetWidth;
+      el.classList.add("active");
+    }
   }
+  $("onboarding").setAttribute("aria-busy", String(name === "transition"));
   if (name === "auth") $("auth-handle").focus();
 }
 
 function openOnboarding(step = "auth") {
+  if (onboardingCloseTimer) {
+    clearTimeout(onboardingCloseTimer);
+    onboardingCloseTimer = null;
+  }
   $("app-shell").inert = true;
   const ob = $("onboarding");
   ob.classList.remove("leaving", "hidden");
+  ob.removeAttribute("aria-hidden");
   showObStep(step);
 }
 
 function closeOnboarding() {
   const ob = $("onboarding");
-  ob.classList.add("hidden");
-  $("app-shell").inert = false;
-  $("start-btn").focus();
+  const finish = () => {
+    onboardingCloseTimer = null;
+    ob.classList.add("hidden");
+    ob.classList.remove("leaving");
+    ob.removeAttribute("aria-hidden");
+    ob.removeAttribute("aria-busy");
+    $("app-shell").inert = false;
+    $("start-btn").focus();
+  };
+  if (onboardingCloseTimer) {
+    clearTimeout(onboardingCloseTimer);
+    onboardingCloseTimer = null;
+  }
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    finish();
+    return;
+  }
+  ob.classList.add("leaving");
+  ob.setAttribute("aria-hidden", "true");
+  onboardingCloseTimer = setTimeout(finish, 260);
 }
 
-function finishSignIn(data) {
+async function finishSignIn(data) {
   $("auth-form").reset();
   if (desktopSignIn) {
     returnToDesktop(profileClient.token);
     return;
   }
+  const generation = sessionGeneration;
   updateIdentityUI(data.handle);
   clearTimeout(sessionExpiry);
   sessionExpiry = setTimeout(() => signOut("Your session expired. Sign in to continue."), data.expiresIn * 1000);
-  closeOnboarding();
-  void loadContacts();
-  void startPresence();
-  if (chatEngineReady) void connectFromInvite();
+  showObStep("transition");
+  $("transition-status").textContent = "Loading the encrypted workspace…";
+  try {
+    await ensureChatEngine();
+    if (generation !== sessionGeneration) return;
+    closeOnboarding();
+    void loadContacts();
+    void startPresence();
+    void connectFromInvite();
+  } catch (err) {
+    if (generation !== sessionGeneration) return;
+    console.error("Chat engine initialization failed", err);
+    showObStep("auth");
+    showAuthError("Could not open the chat workspace. Please try again.");
+  }
 }
 
 function signOut(message) {
@@ -437,7 +481,7 @@ async function completeProviderSignIn(handle) {
     const { endProviderSession } = await import("./firebase-auth.js");
     await endProviderSession().catch(() => {});
     showProviderHandle(false);
-    finishSignIn(data);
+    await finishSignIn(data);
   } catch (err) {
     if (err.message === "username_required") {
       showProviderHandle(true);
@@ -507,7 +551,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       const pubkey = localStorage.getItem(KEY_STORAGE) ? "local-key" : "ephemeral";
       const reg = await profileClient.register(handle, password, pubkey);
       if (desktopSignIn) {
-        finishSignIn(reg);
+        await finishSignIn(reg);
         return;
       }
       // Create initial encrypted profile blob (v1) right at signup.
@@ -515,13 +559,13 @@ $("auth-form").addEventListener("submit", async (e) => {
         const saved = await profileClient.saveProfile(syncedProfilePayload(), 0);
         profileVersion = saved.version;
       } catch { /* non-fatal; user can sync later */ }
-      finishSignIn(reg);
+      await finishSignIn(reg);
     } else {
       const cached = localStorage.getItem(SALT_CACHE_PREFIX + handle) || undefined;
       const data = await profileClient.login(handle, password, cached);
       if (data.kdf_salt) localStorage.setItem(SALT_CACHE_PREFIX + data.handle, data.kdf_salt);
       if (desktopSignIn) {
-        finishSignIn(data);
+        await finishSignIn(data);
         return;
       }
       updateIdentityUI(data.handle);
@@ -537,7 +581,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       } catch {
         toast(`Welcome back, @${data.handle}`, "ok");
       }
-      finishSignIn(data);
+      await finishSignIn(data);
     }
   } catch (err) {
     showAuthError(friendlyError(err.message || err));
@@ -748,6 +792,27 @@ document.addEventListener("keydown", (e) => {
   closeDrawer();
 });
 
+async function ensureChatEngine() {
+  if (chatEngineReady) return chatModule;
+  if (!chatEnginePromise) {
+    chatEnginePromise = import("../pkg/tailglass_web.js").then(async (module) => {
+      await module.default();
+      const nextPorts = module.ports();
+      chatModule = module;
+      P = nextPorts;
+      chatEngineReady = true;
+      setComposerEnabled(Boolean(peerAddr));
+      $("start-btn").disabled = false;
+      $("join-btn").disabled = false;
+      return module;
+    }).catch((err) => {
+      chatEnginePromise = null;
+      throw err;
+    });
+  }
+  return chatEnginePromise;
+}
+
 // ---- boot -----------------------------------------------------------------
 const hasSaltCache = Object.keys(localStorage).some((k) => k.startsWith(SALT_CACHE_PREFIX));
 setAuthMode(hasSaltCache ? "signin" : "signup");
@@ -757,7 +822,7 @@ if (desktopSignIn) {
 openOnboarding();
 $("provider-options").hidden = !providerEnabled;
 $("github-signin").hidden = import.meta.env.VITE_FIREBASE_GITHUB_ENABLED !== "true";
-if (providerEnabled) {
+if (providerEnabled && hasProviderReturn) {
   void import("./firebase-auth.js").then(async ({ resumeSignIn }) => {
     providerUser = await resumeSignIn();
     if (providerUser) await completeProviderSignIn();
@@ -776,21 +841,7 @@ function tgDial(opts) {
   return globalThis.tgDial(opts);
 }
 
-try {
-  if (!desktopSignIn) {
-    await init();
-    P = ports();
-    setComposerEnabled(Boolean(peerAddr));
-    chatEngineReady = true;
-    $("start-btn").disabled = false;
-    $("join-btn").disabled = false;
-    void connectFromInvite();
-  }
-} catch (err) {
-  setPeer("Wasm init failed", "err");
-  toast("Failed to initialize chat engine", "err");
-  console.error(err);
-}
+// The WASM engine is loaded by ensureChatEngine() after sign-in.
 
 // ---- scroll pill & auto-grow composer -------------------------------------
 $("timeline").addEventListener("scroll", () => {
@@ -890,7 +941,7 @@ async function joinAddress(addr) {
   try {
     if (!await startListener() || generation !== sessionGeneration) return;
     peerAddr = addr;
-    await sendEnvelope(addr, packHello(ourAddr), P.control);
+    await sendEnvelope(addr, chatModule.packHello(ourAddr), P.control);
     if (generation !== sessionGeneration) return;
     setComposerEnabled(true);
     setPeer("Connected", "ok");
@@ -938,7 +989,7 @@ async function handleConnection(conn, generation) {
     return;
   }
   try {
-    const item = unpackEnvelope(bytes);
+    const item = chatModule.unpackEnvelope(bytes);
     if (item.type === "text") {
       addMessage("text", { text: new TextDecoder().decode(item.payload) }, false);
     } else if (item.type === "voice") {
@@ -1003,7 +1054,7 @@ async function sendText() {
   $("msg").style.height = "auto";
   const handle = addMessage("text", { text }, true, "sending");
   try {
-    await sendEnvelope(peerAddr, packText(text), P.text);
+    await sendEnvelope(peerAddr, chatModule.packText(text), P.text);
     handle.setStatus("sent");
   } catch (e) {
     handle.setStatus("failed", e.message);
@@ -1018,7 +1069,7 @@ $("file").onclick = () => {
     if (!f || !peerAddr) return;
     const buf = new Uint8Array(await f.arrayBuffer());
     try {
-      await sendEnvelope(peerAddr, packFile(f.name, f.type || "application/octet-stream", buf), P.file);
+      await sendEnvelope(peerAddr, chatModule.packFile(f.name, f.type || "application/octet-stream", buf), P.file);
       addMessage("file", { blob: f, name: f.name }, true);
     } catch (e) { system("File send failed: " + e.message); }
   };
