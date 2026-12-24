@@ -224,6 +224,7 @@ function closeOnboarding() {
 
 async function finishSignIn(data) {
   $("auth-form").reset();
+  resetPasswordToggles();
   if (desktopSignIn) {
     returnToDesktop(profileClient.token);
     return;
@@ -404,6 +405,55 @@ function friendlyError(codeOrMsg) {
   return s || "Something went wrong. Please try again.";
 }
 
+function updatePasswordToggle(button) {
+  const input = $(button.dataset.passwordToggle);
+  if (!input) return;
+  const visible = input.type === "text";
+  button.textContent = visible ? "Hide" : "Show";
+  button.setAttribute("aria-label", `${visible ? "Hide" : "Show"} ${button.dataset.passwordLabel}`);
+  button.setAttribute("aria-pressed", String(visible));
+}
+
+function resetPasswordToggles() {
+  document.querySelectorAll("[data-password-toggle]").forEach((button) => {
+    const input = $(button.dataset.passwordToggle);
+    if (input) input.type = "password";
+    updatePasswordToggle(button);
+  });
+}
+
+function setupPasswordToggles() {
+  document.querySelectorAll("[data-password-toggle]").forEach((button) => {
+    const input = $(button.dataset.passwordToggle);
+    button.addEventListener("click", () => {
+      input.type = input.type === "password" ? "text" : "password";
+      updatePasswordToggle(button);
+      input.focus();
+    });
+    updatePasswordToggle(button);
+  });
+}
+
+function setupAuthValidation() {
+  ["auth-handle", "auth-password", "auth-confirm", "auth-norecovery"].forEach((id) => {
+    const field = $(id);
+    const clear = () => field.removeAttribute("aria-invalid");
+    field.addEventListener("input", clear);
+    field.addEventListener("change", clear);
+  });
+}
+
+function clearAuthValidation() {
+  ["auth-handle", "auth-password", "auth-confirm", "auth-norecovery"].forEach((id) => $(id)?.removeAttribute("aria-invalid"));
+  $("auth-error").hidden = true;
+}
+
+function invalidateAuthField(id) {
+  const field = $(id);
+  field?.setAttribute("aria-invalid", "true");
+  field?.focus();
+}
+
 function setAuthMode(mode) {
   authMode = mode;
   const isSignIn = mode === "signin";
@@ -412,11 +462,15 @@ function setAuthMode(mode) {
   $("tab-signup").classList.toggle("active", !isSignIn);
   $("tab-signup").setAttribute("aria-selected", String(!isSignIn));
   $("auth-heading").textContent = isSignIn ? "Sign in" : "Create account";
+  $("auth-description").textContent = desktopSignIn
+    ? (isSignIn ? "Sign in to continue in the Tailglass desktop app." : "Create an account to continue in the Tailglass desktop app.")
+    : (isSignIn ? "Sign in to open Tailglass Chat." : "Create an encrypted profile to start chatting.");
   $("auth-submit").textContent = isSignIn ? "Sign in" : "Create encrypted profile";
   $("auth-password").autocomplete = isSignIn ? "current-password" : "new-password";
   $("auth-confirm-field").hidden = isSignIn;
   $("auth-norecovery-row").hidden = isSignIn;
-  $("auth-error").hidden = true;
+  resetPasswordToggles();
+  clearAuthValidation();
 }
 
 function updateIdentityUI(handle) {
@@ -442,6 +496,7 @@ function showProviderHandle(show) {
   $("auth-form").hidden = show;
   $("provider-handle-form").hidden = !show;
   if (show) {
+    showObStep("auth");
     $("auth-heading").textContent = "Choose your username";
     $("provider-handle").focus();
   } else {
@@ -450,7 +505,10 @@ function showProviderHandle(show) {
 }
 
 async function startProviderSignIn(provider) {
-  $("auth-error").hidden = true;
+  clearAuthValidation();
+  const providerName = provider === "github" ? "GitHub" : "Google";
+  showObStep("transition");
+  $("transition-status").textContent = `Opening ${providerName} sign-in…`;
   $("google-signin").disabled = true;
   $("github-signin").disabled = true;
   try {
@@ -462,6 +520,7 @@ async function startProviderSignIn(provider) {
   } catch (err) {
     console.error("Provider sign-in failed", err);
     sessionStorage.removeItem(PROVIDER_REDIRECT_KEY);
+    showObStep("auth");
     const code = String(err?.code || "");
     showAuthError(code === "auth/unauthorized-domain"
       ? "This sign-in domain is not authorized. Please use the deployed Tailglass address."
@@ -475,6 +534,8 @@ async function startProviderSignIn(provider) {
 }
 
 async function completeProviderSignIn(handle) {
+  showObStep("transition");
+  $("transition-status").textContent = "Completing secure sign-in…";
   try {
     const data = await profileClient.signInWithProvider(await providerUser.getIdToken(), handle);
     providerUser = null;
@@ -483,6 +544,7 @@ async function completeProviderSignIn(handle) {
     showProviderHandle(false);
     await finishSignIn(data);
   } catch (err) {
+    showObStep("auth");
     if (err.message === "username_required") {
       showProviderHandle(true);
       return;
@@ -499,7 +561,7 @@ $("provider-handle-form").onsubmit = async (event) => {
   event.preventDefault();
   const button = $("provider-handle-submit");
   button.disabled = true;
-  $("auth-error").hidden = true;
+  clearAuthValidation();
   try {
     if (providerUser) await completeProviderSignIn($("provider-handle").value);
   } finally {
@@ -519,14 +581,16 @@ $("tab-signup").onclick = () => setAuthMode("signup");
 
 $("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  $("auth-error").hidden = true;
+  clearAuthValidation();
   const handle = $("auth-handle").value.trim().toLowerCase();
   const password = $("auth-password").value;
-  if (!handle || handle.length < 3) {
-    showAuthError("Handle must be at least 3 characters.");
+  if (!/^[a-z0-9._-]{3,32}$/.test(handle)) {
+    invalidateAuthField("auth-handle");
+    showAuthError("Use 3–32 lowercase letters, numbers, dots, underscores or hyphens.");
     return;
   }
   if (!password || password.length < 8) {
+    invalidateAuthField("auth-password");
     showAuthError("Password must be at least 8 characters.");
     return;
   }
@@ -540,10 +604,13 @@ $("auth-form").addEventListener("submit", async (e) => {
     if (authMode === "signup") {
       const confirm = $("auth-confirm").value;
       if (password !== confirm) {
+        invalidateAuthField("auth-confirm");
         showAuthError("Passwords do not match.");
         return;
       }
       if (!$("auth-norecovery").checked) {
+        $("auth-norecovery").setAttribute("aria-invalid", "true");
+        $("auth-norecovery").focus();
         showAuthError("Please acknowledge that there is no password recovery.");
         return;
       }
@@ -814,20 +881,22 @@ async function ensureChatEngine() {
 }
 
 // ---- boot -----------------------------------------------------------------
-const hasSaltCache = Object.keys(localStorage).some((k) => k.startsWith(SALT_CACHE_PREFIX));
-setAuthMode(hasSaltCache ? "signin" : "signup");
-if (desktopSignIn) {
-  $("auth-description").textContent = "Sign in to continue in the Tailglass desktop app.";
-}
+setupPasswordToggles();
+setupAuthValidation();
+setAuthMode("signin");
 openOnboarding();
 $("provider-options").hidden = !providerEnabled;
 $("github-signin").hidden = import.meta.env.VITE_FIREBASE_GITHUB_ENABLED !== "true";
 if (providerEnabled && hasProviderReturn) {
+  showObStep("transition");
+  $("transition-status").textContent = "Completing secure sign-in…";
   void import("./firebase-auth.js").then(async ({ resumeSignIn }) => {
     providerUser = await resumeSignIn();
     if (providerUser) await completeProviderSignIn();
+    else showObStep("auth");
   }).catch((err) => {
     console.error("Provider sign-in completion failed", err);
+    showObStep("auth");
     showAuthError("Provider sign-in could not be completed. Please try again.");
   });
 }

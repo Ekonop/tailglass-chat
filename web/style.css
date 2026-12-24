@@ -295,6 +295,28 @@ body::after {
 .seg-btn.active { background: var(--surface-2); color: var(--text); }
 
 .ob-form { display: flex; flex-direction: column; gap: 11px; }
+.provider-btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
+.provider-icon { width: 18px; height: 18px; flex: none; }
+.password-field { position: relative; }
+.password-field .input { min-height: 44px; padding-right: 66px; }
+.password-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 52px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-hover);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.password-toggle:hover { background: var(--surface-2); color: var(--text); }
+.password-toggle[aria-pressed="true"] { color: var(--text); }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
 .field .opt { font-style: normal; color: var(--subtle); }
 .form-error {
